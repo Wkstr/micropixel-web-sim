@@ -78,6 +78,33 @@ export class CanvasPresenter {
     this.redrawOverlay();
   }
 
+  captureFullImageData(): ImageData {
+    return this.ctx.getImageData(0, 0, this.width, this.height);
+  }
+
+  putFullImageData(img: ImageData): void {
+    if (img.width === this.width && img.height === this.height) {
+      this.ctx.putImageData(img, 0, 0);
+      this.redrawOverlay();
+    }
+  }
+
+  /** Center-crops the current display canvas into a square RGBA thumbnail (for D1001 Hall running-app cover). */
+  captureThumbnailRgba(targetSize: number): Uint8Array {
+    const off = document.createElement("canvas");
+    off.width = targetSize;
+    off.height = targetSize;
+    const ctx2d = off.getContext("2d");
+    if (!ctx2d) return new Uint8Array(targetSize * targetSize * 4);
+    const side = Math.min(this.width, this.height);
+    const sx = Math.floor((this.width - side) / 2);
+    const sy = Math.floor((this.height - side) / 2);
+    ctx2d.imageSmoothingEnabled = true;
+    ctx2d.imageSmoothingQuality = "high";
+    ctx2d.drawImage(this.canvas, sx, sy, side, side, 0, 0, targetSize, targetSize);
+    return new Uint8Array(ctx2d.getImageData(0, 0, targetSize, targetSize).data);
+  }
+
   redrawOverlay(): void {
     const ctx = this.overlayCtx;
     ctx.clearRect(0, 0, this.width, this.height);

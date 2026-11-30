@@ -76,6 +76,7 @@ export class HostRouter {
   private gamepadConnected = false;
   private kvSaveTimer = 0;
   private logHistory: LogEntry[] = [];
+  private presenterPaused = false;
 
   constructor(board: BoardProfile, presenter: CanvasPresenter, callbacks: HostRouterCallbacks) {
     this.currentBoard = board;
@@ -97,6 +98,14 @@ export class HostRouter {
 
   getExecutionMode(): "sab" | "jspi" | "unsupported" {
     return this.mode;
+  }
+
+  hasActiveWorker(): boolean {
+    return this.worker !== null;
+  }
+
+  setPresenterPaused(paused: boolean): void {
+    this.presenterPaused = paused;
   }
 
   async ensureCoreLoaded(url = "./artifacts/micropixel-core.wasm"): Promise<Uint8Array> {
@@ -317,7 +326,9 @@ export class HostRouter {
         case "frame":
           requestAnimationFrame(() => {
             if (this.worker !== worker) return;
-            this.presenter.presentDirty(m.x, m.y, m.width, m.height, new Uint8Array(m.rgba));
+            if (!this.presenterPaused) {
+              this.presenter.presentDirty(m.x, m.y, m.width, m.height, new Uint8Array(m.rgba));
+            }
             this.sendCmd({ type: "frame-ack" });
           });
           break;

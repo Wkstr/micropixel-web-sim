@@ -6,6 +6,7 @@ import {
   KeyCode,
   KeyPhase,
   SensorKind,
+  SysUiActivePage,
   TouchPhase,
   getBoardProfile,
   listBoardProfiles,
@@ -21,6 +22,7 @@ import {
 import { CanvasPresenter } from "./shell/canvas-presenter.js";
 import { HostRouter } from "./shell/host-router.js";
 import { attitudeToAccel, parseImuTrajectory, type ImuSample } from "./shell/imu-trajectory.js";
+import { SysUiController, type SysUiCatalogApp } from "./shell/sysui-controller.js";
 import "./ui/styles.css";
 
 interface SkinConfig {
@@ -42,8 +44,11 @@ interface SkinConfig {
 
 interface BuiltinAppCatalogItem {
   id: string;
+  appId?: string;
   title: string;
+  version?: string;
   packageUrl: string;
+  sizeBytes?: number;
 }
 
 const APP_BADGE_META: Record<string, { icon: string; tag: string; accent: string }> = {
@@ -70,7 +75,13 @@ let currentCatalogId: string | null = null;
 let catalogItems: BuiltinAppCatalogItem[] = [];
 let screenOn = true;
 let brightness = 85;
+let volumePercent = 80;
+let batteryPercent = 85;
+let batteryCharging = true;
 let suspended = false;
+let runningCatalogIndex = -1;
+let savedGuestFrameForStatus: ImageData | null = null;
+let savedSuspendedGuestFrame: ImageData | null = null;
 let devtoolsCollapsed = true;
 let activeTab: "console" | "trace" | "graphics" | "quotas" = "console";
 let logFilterSource: "all" | "host" | "app" = "all";
@@ -100,7 +111,8 @@ root.innerHTML = `
       <option value="ja-JP">ja-JP</option>
       <option value="ko-KR">ko-KR</option>
     </select>
-    <button id="btn-home" title="Stop app and return to launcher">Home</button>
+    <button id="btn-home" title="Return to App Hall (suspends running app on D1001)">Home</button>
+    <button id="btn-control" title="Toggle D1001 Control Center (or swipe down from top edge)" hidden>Control</button>
     <button id="btn-suspend">Suspend</button>
     <button id="btn-reset">Reset</button>
     <button id="btn-screenshot">PNG</button>
@@ -135,6 +147,7 @@ const fileApp = document.getElementById("file-app") as HTMLInputElement;
 const fileFont = document.getElementById("file-font") as HTMLInputElement;
 const localeSelect = document.getElementById("locale-select") as HTMLSelectElement;
 const btnHome = document.getElementById("btn-home") as HTMLButtonElement;
+const btnControl = document.getElementById("btn-control") as HTMLButtonElement;
 const btnSuspend = document.getElementById("btn-suspend") as HTMLButtonElement;
 const btnReset = document.getElementById("btn-reset") as HTMLButtonElement;
 const btnScreenshot = document.getElementById("btn-screenshot") as HTMLButtonElement;
@@ -167,6 +180,9 @@ const dimLayer = document.createElement("div");
 dimLayer.className = "dim-layer";
 const launcherEl = document.createElement("div");
 launcherEl.className = "app-launcher";
+if (currentBoard.id === "reterminal-d1001") {
+  launcherEl.classList.add("hidden");
+}
 for (const evName of ["pointerdown", "pointermove", "pointerup", "pointercancel"] as const) {
   launcherEl.addEventListener(evName, (ev) => ev.stopPropagation());
 }
@@ -187,6 +203,11 @@ function syncUrlParams(): void {
 }
 
 function setLauncherVisible(visible: boolean): void {
+  // On D1001 with real LVGL 9.6 SysUI active, the native LVGL App Hall owns the screen instead of HTML overlay.
+  if (sysui.isActive()) {
+    launcherEl.classList.add("hidden");
+    return;
+  }
   launcherEl.classList.toggle("hidden", !visible);
 }
 
@@ -320,6 +341,192 @@ const router = new HostRouter(currentBoard, presenter, {
   },
 });
 
+const sysui = new SysUiController(presenter, {
+  onLaunchApp(appIndex) {
+    if (appIndex < 0 || appIndex >= catalogItems.length) return;
+    if (appIndex === runningCatalogIndex && router.hasActiveWorker() && currentPkg) {
+      // Instant resume of suspended Guest Worker with zero state or monotonic-clock loss!
+      if (savedSuspendedGuestFrame) {
+        presenter.putFullImageData(savedSuspendedGuestFrame);
+        savedSuspendedGuestFrame = null;
+      }
+      router.setPresenterPaused(false);
+      router.sendCmd({ type: "resume" });
+      suspended = false;
+      btnSuspend.textContent = "Suspend";
+      btnSuspend.classList.remove("active");
+      statusBadge.textContent = "running";
+      statusBadge.className = "badge ok";
+      btnControl.classList.remove("active");
+      syncUrlParams();
+      return;
+    }
+    if (runningCatalogIndex >= 0 && runningCatalogIndex !== appIndex) {
+      sysui.restoreDefaultCover(runningCatalogIndex);
+    }
+    savedSuspendedGuestFrame = null;
+    savedGuestFrameForStatus = null;
+    void launchCatalogItem(catalogItems[appIndex]);
+  },
+  onStopApp(appIndex) {
+    if (appIndex === runningCatalogIndex) {
+      router.terminate();
+      router.setPresenterPaused(false);
+      savedSuspendedGuestFrame = null;
+      savedGuestFrameForStatus = null;
+      sysui.restoreDefaultCover(appIndex);
+      sysui.setRunningApp(-1);
+      runningCatalogIndex = -1;
+      currentPkg = null;
+      currentCatalogId = null;
+      suspended = false;
+      btnSuspend.textContent = "Suspend";
+      btnSuspend.classList.remove("active");
+      appSelect.value = "";
+      statusBadge.textContent = "hall";
+      statusBadge.className = "badge";
+      fpsPill.textContent = "0 FPS";
+      syncUrlParams();
+    }
+  },
+  onSuspendToHall() {
+    suspendCurrentAppToHall();
+  },
+  onOpenStatusLayer(overForeground) {
+    btnControl.classList.add("active");
+    if (overForeground) {
+      savedGuestFrameForStatus = presenter.captureFullImageData();
+      router.setPresenterPaused(true);
+      if (router.hasActiveWorker() && !suspended) {
+        router.sendCmd({ type: "suspend" });
+      }
+    }
+  },
+  onCloseStatusLayer(returnToForeground) {
+    btnControl.classList.remove("active");
+    if (returnToForeground) {
+      if (savedGuestFrameForStatus) {
+        presenter.putFullImageData(savedGuestFrameForStatus);
+        savedGuestFrameForStatus = null;
+      }
+      router.setPresenterPaused(false);
+      if (router.hasActiveWorker() && !suspended) {
+        router.sendCmd({ type: "resume" });
+      }
+    }
+  },
+  onSetBrightness(percent) {
+    brightness = percent;
+    presenter.setBrightness(brightness, screenOn);
+    const rng = sidePanel.querySelector("#rng-bright") as HTMLInputElement | null;
+    const val = sidePanel.querySelector("#val-bright") as HTMLElement | null;
+    if (rng) rng.value = String(percent);
+    if (val) val.textContent = `${percent}%`;
+  },
+  onSetVolume(percent) {
+    volumePercent = percent;
+    router.setVolume(percent, btnMute.classList.contains("active"));
+    const rng = sidePanel.querySelector("#rng-vol") as HTMLInputElement | null;
+    const val = sidePanel.querySelector("#val-vol") as HTMLElement | null;
+    if (rng) rng.value = String(percent);
+    if (val) val.textContent = `${percent}%`;
+  },
+  onSetLocale(tag) {
+    localeSelect.value = tag;
+    router.setLocale(tag);
+  },
+  onPowerOff() {
+    screenOn = false;
+    presenter.setBrightness(0, false);
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: 0,
+      level: 2,
+      source: "host",
+      appId: "",
+      message: "D1001 Power Off requested — click the green Power button on the bezel to wake.",
+    });
+    scheduleDevtoolsRender();
+  },
+});
+
+function buildSysUiCatalogApps(): SysUiCatalogApp[] {
+  return catalogItems.map((item) => {
+    const meta = APP_BADGE_META[item.id] ?? { icon: "◆", tag: "App", accent: "#0f766e" };
+    return {
+      id: item.id,
+      appId: item.appId ?? `micropixel.${item.id}`,
+      title: item.title,
+      version: item.version ?? "0.1.0",
+      sizeKib: Math.max(1, Math.round((item.sizeBytes ?? 256 * 1024) / 1024)),
+      packageUrl: item.packageUrl,
+      icon: meta.icon,
+      tag: meta.tag,
+      accent: meta.accent,
+    };
+  });
+}
+
+async function syncBoardSysUi(startInHall: boolean): Promise<void> {
+  if (currentBoard.id === "reterminal-d1001") {
+    const ok = await sysui.load();
+    if (ok) {
+      btnControl.hidden = false;
+      sysui.setApps(buildSysUiCatalogApps());
+      sysui.setStatusState({
+        batteryPercent,
+        charging: batteryCharging,
+        brightnessPercent: brightness,
+        volumePercent,
+        wifiConnected: true,
+      });
+      sysui.setLocale(localeSelect.value);
+      sysui.setRunningApp(runningCatalogIndex);
+      sysui.activate(startInHall);
+      setLauncherVisible(false);
+      if (startInHall && !router.hasActiveWorker()) {
+        statusBadge.textContent = "hall";
+        statusBadge.className = "badge";
+      }
+      return;
+    }
+  }
+  btnControl.hidden = true;
+  btnControl.classList.remove("active");
+  sysui.deactivate();
+  setLauncherVisible(startInHall);
+}
+
+function suspendCurrentAppToHall(): void {
+  if (!sysui.isActive()) {
+    returnHome();
+    return;
+  }
+  savedGuestFrameForStatus = null;
+  btnControl.classList.remove("active");
+  if (router.hasActiveWorker() && currentPkg) {
+    // Capture live Guest display snapshot BEFORE LVGL Hall overwrites mainCanvas
+    savedSuspendedGuestFrame = presenter.captureFullImageData();
+    const thumbRgba = presenter.captureThumbnailRgba(200);
+    router.setPresenterPaused(true);
+    router.sendCmd({ type: "suspend" });
+    suspended = true;
+    btnSuspend.textContent = "Resume";
+    btnSuspend.classList.add("active");
+    if (runningCatalogIndex >= 0) {
+      sysui.setAppSnapshotCover(runningCatalogIndex, thumbRgba, 200);
+      sysui.setRunningApp(runningCatalogIndex);
+    }
+    statusBadge.textContent = "paused";
+    statusBadge.className = "badge warn";
+  } else {
+    sysui.setRunningApp(-1);
+    statusBadge.textContent = "hall";
+    statusBadge.className = "badge";
+  }
+  sysui.enterHall();
+}
+
 // ---- Pointer -> Touch coordinate mapping ----
 function bindScreenPointerEvents(viewport: HTMLElement): void {
   const toLogical = (ev: PointerEvent) => {
@@ -332,23 +539,31 @@ function bindScreenPointerEvents(viewport: HTMLElement): void {
   };
   const activePointers = new Set<number>();
 
+  const dispatchPointer = (phase: number, id: number, x: number, y: number, pressure: number) => {
+    if (sysui.isActive()) {
+      const consumed = sysui.handleTouch(phase, id, x, y);
+      if (consumed) return;
+    }
+    router.injectTouch(phase, id, x, y, pressure);
+  };
+
   viewport.onpointerdown = (ev) => {
     ev.preventDefault();
     viewport.setPointerCapture(ev.pointerId);
     activePointers.add(ev.pointerId);
     const { x, y, pressure } = toLogical(ev);
-    router.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, ev.pointerId, x, y, pressure);
+    dispatchPointer(TouchPhase.MICROPIXEL_TOUCH_DOWN, ev.pointerId, x, y, pressure);
   };
   viewport.onpointermove = (ev) => {
     if (!activePointers.has(ev.pointerId)) return;
     const { x, y, pressure } = toLogical(ev);
-    router.injectTouch(TouchPhase.MICROPIXEL_TOUCH_MOVE, ev.pointerId, x, y, pressure);
+    dispatchPointer(TouchPhase.MICROPIXEL_TOUCH_MOVE, ev.pointerId, x, y, pressure);
   };
   const finish = (ev: PointerEvent, phase: number) => {
     if (!activePointers.has(ev.pointerId)) return;
     activePointers.delete(ev.pointerId);
     const { x, y } = toLogical(ev);
-    router.injectTouch(phase, ev.pointerId, x, y, 0);
+    dispatchPointer(phase, ev.pointerId, x, y, 0);
   };
   viewport.onpointerup = (ev) => finish(ev, TouchPhase.MICROPIXEL_TOUCH_UP);
   viewport.onpointercancel = (ev) => finish(ev, TouchPhase.MICROPIXEL_TOUCH_CANCEL);
@@ -581,12 +796,16 @@ function renderPeripheralsPanel(): void {
     brightness = Number(rngBright.value);
     (sidePanel.querySelector("#val-bright") as HTMLElement).textContent = `${brightness}%`;
     presenter.setBrightness(brightness, screenOn);
+    sysui.setStatusState({ brightnessPercent: brightness });
   };
   const rngVol = sidePanel.querySelector("#rng-vol") as HTMLInputElement;
+  rngVol.value = String(volumePercent);
+  (sidePanel.querySelector("#val-vol") as HTMLElement).textContent = `${volumePercent}%`;
   rngVol.oninput = () => {
-    const v = Number(rngVol.value);
-    (sidePanel.querySelector("#val-vol") as HTMLElement).textContent = `${v}%`;
-    router.setVolume(v, btnMute.classList.contains("active"));
+    volumePercent = Number(rngVol.value);
+    (sidePanel.querySelector("#val-vol") as HTMLElement).textContent = `${volumePercent}%`;
+    router.setVolume(volumePercent, btnMute.classList.contains("active"));
+    sysui.setStatusState({ volumePercent });
   };
   (sidePanel.querySelector("#chk-safe") as HTMLInputElement).onchange = (ev) => {
     presenter.showSafeInset = (ev.target as HTMLInputElement).checked;
@@ -768,10 +987,15 @@ function renderPeripheralsPanel(): void {
   const pwrPct = sidePanel.querySelector("#pwr-pct") as HTMLInputElement | null;
   const pwrUsb = sidePanel.querySelector("#pwr-usb") as HTMLInputElement | null;
   if (pwrPct && pwrUsb) {
+    pwrPct.value = String(batteryPercent);
+    pwrUsb.checked = batteryCharging;
+    (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${batteryPercent}%`;
     const emitPower = () => {
-      const pct = Number(pwrPct.value);
-      (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${pct}%`;
-      router.sendCmd({ type: "power", batteryPercent: pct, usbConnected: pwrUsb.checked });
+      batteryPercent = Number(pwrPct.value);
+      batteryCharging = pwrUsb.checked;
+      (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${batteryPercent}%`;
+      router.sendCmd({ type: "power", batteryPercent, usbConnected: batteryCharging });
+      sysui.setStatusState({ batteryPercent, charging: batteryCharging });
     };
     pwrPct.oninput = emitPower;
     pwrUsb.onchange = emitPower;
@@ -860,16 +1084,33 @@ function escapeHtml(s: string): string {
 }
 
 // ---- Wire Controls ----
-async function loadAndRunUrl(url: string, label: string, catalogId: string | null = null): Promise<void> {
+async function loadAndRunUrl(
+  url: string,
+  label: string,
+  catalogId: string | null = null,
+  catalogIndex = -1,
+): Promise<void> {
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
   currentPkg = loadAppBuffer(bytes, label);
   currentCatalogId = catalogId;
+  if (runningCatalogIndex >= 0 && runningCatalogIndex !== catalogIndex) {
+    sysui.restoreDefaultCover(runningCatalogIndex);
+  }
+  runningCatalogIndex = catalogIndex;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
   suspended = false;
   btnSuspend.textContent = "Suspend";
   btnSuspend.classList.remove("active");
+  btnControl.classList.remove("active");
   setLauncherVisible(false);
+  if (sysui.isActive()) {
+    sysui.setRunningApp(runningCatalogIndex);
+    sysui.enterForeground();
+  }
+  router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
 }
@@ -887,6 +1128,7 @@ async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
     router.setBoard(currentBoard);
     await renderBoardShell();
     renderPeripheralsPanel();
+    await syncBoardSysUi(false);
     logs.push({
       sequence: logs.length + 1,
       timestampUs: 0,
@@ -898,22 +1140,36 @@ async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
     scheduleDevtoolsRender();
   }
   appSelect.value = item.packageUrl;
-  await loadAndRunUrl(item.packageUrl, `${item.id}.mpxsim`, item.id);
+  const idx = catalogItems.findIndex((a) => a.id === item.id);
+  await loadAndRunUrl(item.packageUrl, `${item.id}.mpxsim`, item.id, idx);
 }
 
 function returnHome(): void {
   router.terminate();
+  router.setPresenterPaused(false);
+  if (runningCatalogIndex >= 0) {
+    sysui.restoreDefaultCover(runningCatalogIndex);
+    sysui.setRunningApp(-1);
+  }
+  runningCatalogIndex = -1;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
   currentPkg = null;
   currentCatalogId = null;
   suspended = false;
   btnSuspend.textContent = "Suspend";
   btnSuspend.classList.remove("active");
+  btnControl.classList.remove("active");
   appSelect.value = "";
-  statusBadge.textContent = "idle";
+  statusBadge.textContent = sysui.isActive() ? "hall" : "idle";
   statusBadge.className = "badge";
   fpsPill.textContent = "0 FPS";
-  renderLauncher();
-  setLauncherVisible(true);
+  if (sysui.isActive()) {
+    sysui.enterHall();
+  } else {
+    renderLauncher();
+    setLauncherVisible(true);
+  }
   syncUrlParams();
 }
 
@@ -924,10 +1180,12 @@ boardSelect.onchange = async () => {
   renderPeripheralsPanel();
   syncUrlParams();
   if (currentPkg) {
+    await syncBoardSysUi(false);
     setLauncherVisible(false);
+    router.setPresenterPaused(false);
     await router.launchApp(currentPkg);
   } else {
-    setLauncherVisible(true);
+    await syncBoardSysUi(true);
   }
 };
 
@@ -945,7 +1203,24 @@ appSelect.onchange = async () => {
   }
 };
 
-btnHome.onclick = () => returnHome();
+btnHome.onclick = () => {
+  if (sysui.isActive()) {
+    if (!sysui.isShowingUi()) {
+      suspendCurrentAppToHall();
+    } else if (sysui.isStatusLayerOpen() || sysui.getActivePage() !== SysUiActivePage.HALL) {
+      btnControl.classList.remove("active");
+      sysui.enterHall();
+    }
+    return;
+  }
+  returnHome();
+};
+
+btnControl.onclick = () => {
+  if (sysui.isActive()) {
+    sysui.toggleStatusLayer();
+  }
+};
 
 fileApp.onchange = async () => {
   const f = fileApp.files?.[0];
@@ -953,8 +1228,19 @@ fileApp.onchange = async () => {
   const bytes = new Uint8Array(await f.arrayBuffer());
   currentPkg = loadAppBuffer(bytes, f.name);
   currentCatalogId = null;
+  if (runningCatalogIndex >= 0) {
+    sysui.restoreDefaultCover(runningCatalogIndex);
+    sysui.setRunningApp(-1);
+  }
+  runningCatalogIndex = -1;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
   appSelect.value = "";
   setLauncherVisible(false);
+  if (sysui.isActive()) {
+    sysui.enterForeground();
+  }
+  router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
 };
@@ -962,16 +1248,35 @@ fileApp.onchange = async () => {
 fileFont.onchange = async () => {
   const f = fileFont.files?.[0];
   if (!f) return;
-  router.setLanguageFontTtf(new Uint8Array(await f.arrayBuffer()));
-  if (currentPkg) await router.launchApp(currentPkg);
+  const fontBytes = new Uint8Array(await f.arrayBuffer());
+  router.setLanguageFontTtf(fontBytes);
+  sysui.installLanguageTtf(fontBytes);
+  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
 };
 
 localeSelect.onchange = async () => {
   router.setLocale(localeSelect.value);
-  if (currentPkg) await router.launchApp(currentPkg);
+  sysui.setLocale(localeSelect.value);
+  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
 };
 
 btnSuspend.onclick = () => {
+  if (sysui.isActive() && sysui.isShowingUi() && runningCatalogIndex >= 0 && router.hasActiveWorker() && currentPkg) {
+    // Clicking Resume while paused in Hall resumes directly into Foreground
+    if (savedSuspendedGuestFrame) {
+      presenter.putFullImageData(savedSuspendedGuestFrame);
+      savedSuspendedGuestFrame = null;
+    }
+    sysui.enterForeground();
+    router.setPresenterPaused(false);
+    router.sendCmd({ type: "resume" });
+    suspended = false;
+    btnSuspend.textContent = "Suspend";
+    btnSuspend.classList.remove("active");
+    statusBadge.textContent = "running";
+    statusBadge.className = "badge ok";
+    return;
+  }
   suspended = !suspended;
   btnSuspend.textContent = suspended ? "Resume" : "Suspend";
   btnSuspend.classList.toggle("active", suspended);
@@ -982,7 +1287,15 @@ btnReset.onclick = async () => {
   suspended = false;
   btnSuspend.textContent = "Suspend";
   btnSuspend.classList.remove("active");
-  if (currentPkg) await router.launchApp(currentPkg);
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
+  if (currentPkg) {
+    if (sysui.isActive()) {
+      sysui.enterForeground();
+    }
+    router.setPresenterPaused(false);
+    await router.launchApp(currentPkg);
+  }
 };
 
 btnScreenshot.onclick = async () => {
@@ -1080,6 +1393,11 @@ const keyMap: Record<string, number> = {
 };
 window.addEventListener("keydown", (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+  if (sysui.isActive() && sysui.isShowingUi() && (ev.key === "Escape" || ev.key === "Backspace")) {
+    ev.preventDefault();
+    sysui.back();
+    return;
+  }
   const code = keyMap[ev.key];
   if (code !== undefined) {
     ev.preventDefault();
@@ -1107,13 +1425,25 @@ stage.ondrop = async (ev) => {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (file.name.endsWith(".ttf") || file.name.endsWith(".cbin")) {
     router.setLanguageFontTtf(bytes);
-    if (currentPkg) await router.launchApp(currentPkg);
+    sysui.installLanguageTtf(bytes);
+    if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
     return;
   }
   currentPkg = file.name.endsWith(".wasm") ? loadSingleWasm(bytes, file.name) : loadAppBuffer(bytes, file.name);
   currentCatalogId = null;
+  if (runningCatalogIndex >= 0) {
+    sysui.restoreDefaultCover(runningCatalogIndex);
+    sysui.setRunningApp(-1);
+  }
+  runningCatalogIndex = -1;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
   appSelect.value = "";
   setLauncherVisible(false);
+  if (sysui.isActive()) {
+    sysui.enterForeground();
+  }
+  router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
 };
@@ -1129,6 +1459,9 @@ async function init(): Promise<void> {
   renderPeripheralsPanel();
 
   // Discover built-in 11 apps catalog if built into /artifacts/apps/catalog.json
+  const requestedApp = params.get("app");
+  const appUrl = params.get("appUrl");
+  let initialAppMatch: BuiltinAppCatalogItem | undefined;
   try {
     const catResp = await fetch("./artifacts/apps/catalog.json");
     if (catResp.ok) {
@@ -1141,21 +1474,20 @@ async function init(): Promise<void> {
         appSelect.appendChild(opt);
       }
       renderLauncher();
-      const requestedApp = params.get("app");
       if (requestedApp) {
-        const match = cat.apps.find((a) => a.id === requestedApp || a.packageUrl.includes(requestedApp));
-        if (match) {
-          await launchCatalogItem(match);
-        }
+        initialAppMatch = cat.apps.find((a) => a.id === requestedApp || a.packageUrl.includes(requestedApp));
       }
     }
   } catch {
     // Catalog optional during standalone dev
   }
 
-  // Optional direct app URL query param (used by `tools/micropixel sim`)
-  const appUrl = params.get("appUrl");
-  if (appUrl) {
+  // Activate real LVGL 9.6 D1001 System UI (App Hall, Settings, Control Center) when on reTerminal D1001
+  await syncBoardSysUi(!initialAppMatch && !appUrl);
+
+  if (initialAppMatch) {
+    await launchCatalogItem(initialAppMatch);
+  } else if (appUrl) {
     await loadAndRunUrl(appUrl, "dev-app.mpxsim");
   }
 

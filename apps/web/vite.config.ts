@@ -24,6 +24,9 @@ function micropixelArtifactsPlugin(): Plugin {
         if (url === "/artifacts/micropixel-core.wasm") {
           if (sendFile(res, path.join(artifactsDir, "micropixel-core.wasm"), "application/wasm")) return;
         }
+        if (url === "/artifacts/micropixel-sysui.wasm") {
+          if (sendFile(res, path.join(artifactsDir, "micropixel-sysui.wasm"), "application/wasm")) return;
+        }
         if (url.startsWith("/artifacts/apps/")) {
           const rel = url.slice("/artifacts/apps/".length);
           const candidate = path.resolve(artifactsDir, "apps", rel);
@@ -45,6 +48,10 @@ function micropixelArtifactsPlugin(): Plugin {
       const coreSrc = path.join(artifactsDir, "micropixel-core.wasm");
       if (fs.existsSync(coreSrc)) {
         fs.copyFileSync(coreSrc, path.join(distArtifacts, "micropixel-core.wasm"));
+      }
+      const sysuiSrc = path.join(artifactsDir, "micropixel-sysui.wasm");
+      if (fs.existsSync(sysuiSrc)) {
+        fs.copyFileSync(sysuiSrc, path.join(distArtifacts, "micropixel-sysui.wasm"));
       }
       const appsSrc = path.join(artifactsDir, "apps");
       if (fs.existsSync(appsSrc)) {
