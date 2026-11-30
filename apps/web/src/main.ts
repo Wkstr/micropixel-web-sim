@@ -48,6 +48,17 @@ import {
   type StoredInstalledApp,
 } from "./shell/storage-idb.js";
 import { SysUiController, type SysUiCatalogApp } from "./shell/sysui-controller.js";
+import {
+  WebSerialMpx1Client,
+  type Mpx1DeviceApp,
+  type Mpx1DeviceStatus,
+} from "./shell/web-serial-mpx1.js";
+import {
+  formatHostMessage,
+  resolveHostLang,
+  type HostMessageKey,
+  type HostUiLang,
+} from "./ui/i18n.js";
 import "./ui/styles.css";
 
 interface SkinConfig {
@@ -137,25 +148,61 @@ let runningCatalogIndex = -1;
 let savedGuestFrameForStatus: ImageData | null = null;
 let savedSuspendedGuestFrame: ImageData | null = null;
 let devtoolsCollapsed = true;
-let activeTab: "console" | "trace" | "graphics" | "quotas" = "console";
+let activeTab: "console" | "trace" | "graphics" | "quotas" | "serial" = "console";
 let logFilterSource: "all" | "host" | "app" = "all";
+let logSearchQuery = "";
+let hostLang: HostUiLang = "en";
 const logs: LogEntry[] = [];
 const traces: AbiTraceEntry[] = [];
+const perfHistory: Array<{ fps: number; frameMs: number; busyPct: number }> = [];
 let latestSnapshot: HostSnapshot | null = null;
 let latestGpio: Array<{ lineNumber: number; mode: number; value: number; pwmDuty: number }> = [];
+
+// Web Serial MPX1 hardware companion state
+let serialDeviceStatus: Mpx1DeviceStatus | null = null;
+let serialDeviceApps: Mpx1DeviceApp[] = [];
+let serialLogs: string[] = [];
+let serialLogSession = "-";
+let serialLogSeq = 0;
+let serialLogPolling = false;
+let serialLogTimer = 0;
+let serialCaptureUrl: string | null = null;
+let serialCaptureMeta: { width: number; height: number } | null = null;
+let serialInstallStatus: string | null = null;
+let serialBusy = false;
+
+const serialClient = new WebSerialMpx1Client({
+  onRawLine(line) {
+    serialLogs.push(line);
+    if (serialLogs.length > 400) serialLogs.shift();
+    if (!devtoolsCollapsed && activeTab === "serial") scheduleDevtoolsRender();
+  },
+  onDisconnect() {
+    stopSerialLogStream();
+    serialDeviceStatus = null;
+    serialDeviceApps = [];
+    serialInstallStatus = null;
+    showToast(t("toastSerialDisconnected"), "info");
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  },
+});
+
+function t(key: HostMessageKey, params?: Record<string, string | number>): string {
+  return formatHostMessage(hostLang, key, params);
+}
 
 const root = document.getElementById("app")!;
 root.innerHTML = `
   <header class="toolbar">
-    <span class="brand">MicroPixel Sim</span>
+    <span id="brand-label" class="brand">MicroPixel Sim</span>
     <select id="board-select" title="Board Profile"></select>
     <select id="app-select" title="Built-in Apps"><option value="">-- Built-in Apps --</option></select>
-    <label class="btn" title="Open .wasm or .mpxsim">
-      Open App
+    <label id="lbl-open-app" class="btn" title="Open .wasm or .mpxsim">
+      <span id="lbl-open-app-text">Open App</span>
       <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip" hidden />
     </label>
-    <label class="btn" title="Load optional CJK .ttf/.cbin font pack">
-      CJK Font
+    <label id="lbl-cjk-font" class="btn" title="Load optional CJK .ttf/.cbin font pack">
+      <span id="lbl-cjk-font-text">CJK Font</span>
       <input id="file-font" type="file" accept=".ttf,.cbin" hidden />
     </label>
     <select id="locale-select" title="System Locale">
@@ -173,12 +220,14 @@ root.innerHTML = `
     <button id="btn-record">Rec 60fps</button>
     <button id="btn-mute">Mute</button>
     <button id="btn-peripherals" class="active">Peripherals</button>
+    <button id="btn-help" title="Shortcuts & Gestures (?)">?</button>
     <span id="mode-badge" class="badge">init</span>
     <span id="status-badge" class="badge">idle</span>
   </header>
   <main class="workspace">
-    <section id="stage" class="stage">
+    <section id="stage" class="stage" data-drag-label="Drop .wasm / .mpxsim to install, or .ttf / .cbin CJK font">
       <div id="device-shell" class="device-shell"></div>
+      <div id="toast-container" class="toast-container" aria-live="polite"></div>
     </section>
     <aside id="side-panel" class="side-panel"></aside>
   </main>
@@ -189,14 +238,29 @@ root.innerHTML = `
       <button class="tab" data-tab="trace">ABI Trace</button>
       <button class="tab" data-tab="graphics">Graphics & Perf</button>
       <button class="tab" data-tab="quotas">Quotas & Diag</button>
+      <button class="tab" data-tab="serial">USB Device</button>
       <span id="fps-pill" class="badge" style="margin-left:auto;">0 FPS</span>
     </div>
     <div id="devtools-body" class="devtools-body"></div>
   </section>
+  <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="help-modal-title">Shortcuts & Device Gestures</h3>
+        <button id="btn-help-close" class="btn-sm" type="button">Close</button>
+      </div>
+      <div id="help-modal-body" class="modal-body"></div>
+    </div>
+  </div>
 `;
 
+const brandLabel = document.getElementById("brand-label") as HTMLSpanElement;
 const boardSelect = document.getElementById("board-select") as HTMLSelectElement;
 const appSelect = document.getElementById("app-select") as HTMLSelectElement;
+const lblOpenApp = document.getElementById("lbl-open-app") as HTMLLabelElement;
+const lblOpenAppText = document.getElementById("lbl-open-app-text") as HTMLSpanElement;
+const lblCjkFont = document.getElementById("lbl-cjk-font") as HTMLLabelElement;
+const lblCjkFontText = document.getElementById("lbl-cjk-font-text") as HTMLSpanElement;
 const fileApp = document.getElementById("file-app") as HTMLInputElement;
 const fileFont = document.getElementById("file-font") as HTMLInputElement;
 const localeSelect = document.getElementById("locale-select") as HTMLSelectElement;
@@ -208,15 +272,140 @@ const btnScreenshot = document.getElementById("btn-screenshot") as HTMLButtonEle
 const btnRecord = document.getElementById("btn-record") as HTMLButtonElement;
 const btnMute = document.getElementById("btn-mute") as HTMLButtonElement;
 const btnPeripherals = document.getElementById("btn-peripherals") as HTMLButtonElement;
+const btnHelp = document.getElementById("btn-help") as HTMLButtonElement;
 const modeBadge = document.getElementById("mode-badge") as HTMLSpanElement;
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const stage = document.getElementById("stage") as HTMLElement;
+const toastContainer = document.getElementById("toast-container") as HTMLElement;
 const deviceShell = document.getElementById("device-shell") as HTMLElement;
 const sidePanel = document.getElementById("side-panel") as HTMLElement;
 const devtools = document.getElementById("devtools") as HTMLElement;
 const devtoolsBody = document.getElementById("devtools-body") as HTMLElement;
 const btnDevtoolsToggle = document.getElementById("btn-devtools-toggle") as HTMLButtonElement;
 const fpsPill = document.getElementById("fps-pill") as HTMLSpanElement;
+const helpModal = document.getElementById("help-modal") as HTMLElement;
+const helpModalTitle = document.getElementById("help-modal-title") as HTMLElement;
+const helpModalBody = document.getElementById("help-modal-body") as HTMLElement;
+const btnHelpClose = document.getElementById("btn-help-close") as HTMLButtonElement;
+
+function showToast(
+  message: string,
+  kind: "info" | "ok" | "warn" | "err" = "info",
+  action?: { label: string; onClick: () => void },
+): void {
+  const el = document.createElement("div");
+  el.className = `toast toast-${kind}`;
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "toast-msg";
+  msgSpan.textContent = message;
+  el.appendChild(msgSpan);
+  if (action) {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "toast-action";
+    actBtn.textContent = action.label;
+    actBtn.onclick = () => {
+      el.remove();
+      action.onClick();
+    };
+    el.appendChild(actBtn);
+  }
+  toastContainer.appendChild(el);
+  while (toastContainer.children.length > 3) {
+    toastContainer.firstElementChild?.remove();
+  }
+  window.setTimeout(() => {
+    el.classList.add("leaving");
+    window.setTimeout(() => el.remove(), 220);
+  }, action ? 5200 : 3200);
+}
+
+function renderHelpModal(): void {
+  helpModalTitle.textContent = t("helpHeading");
+  btnHelpClose.textContent = t("helpClose");
+  helpModalBody.innerHTML = `
+    <div class="help-section">
+      <h4>${escapeHtml(t("helpSectionGestures"))}</h4>
+      <ul>
+        <li>${escapeHtml(t("helpGestureControl"))}</li>
+        <li>${escapeHtml(t("helpGestureSuspend"))}</li>
+        <li>${escapeHtml(t("helpGestureLongPress"))}</li>
+        <li>${escapeHtml(t("helpGesturePowerShort"))}</li>
+        <li>${escapeHtml(t("helpGesturePowerLong"))}</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>${escapeHtml(t("helpSectionKeys"))}</h4>
+      <ul>
+        <li>${escapeHtml(t("helpKeyArrows"))}</li>
+        <li>${escapeHtml(t("helpKeyConfirm"))}</li>
+        <li>${escapeHtml(t("helpKeyBack"))}</li>
+        <li>${escapeHtml(t("helpKeyMenu"))}</li>
+        <li>${escapeHtml(t("helpKeyGamepad"))}</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>${escapeHtml(t("helpSectionFiles"))}</h4>
+      <p>${escapeHtml(t("helpFilesDesc"))}</p>
+    </div>
+  `;
+}
+
+function setHelpModalVisible(visible: boolean): void {
+  if (visible) renderHelpModal();
+  helpModal.classList.toggle("hidden", !visible);
+}
+
+btnHelp.onclick = () => setHelpModalVisible(true);
+btnHelpClose.onclick = () => setHelpModalVisible(false);
+helpModal.onclick = (ev) => {
+  if (ev.target === helpModal) setHelpModalVisible(false);
+};
+
+function applyHostI18n(rerenderPanels = true): void {
+  hostLang = resolveHostLang(localeSelect.value || "en");
+  brandLabel.textContent = t("brand");
+  boardSelect.title = t("boardTitle");
+  appSelect.title = t("appsTitle");
+  lblOpenApp.title = t("openAppTitle");
+  lblOpenAppText.textContent = t("openApp");
+  lblCjkFont.title = t("cjkFontTitle");
+  lblCjkFontText.textContent = t("cjkFont");
+  localeSelect.title = t("localeTitle");
+  btnHome.textContent = t("home");
+  btnHome.title = t("homeTitle");
+  btnControl.textContent = t("control");
+  btnControl.title = t("controlTitle");
+  btnSuspend.textContent = suspended ? t("resume") : t("suspend");
+  btnReset.textContent = t("reset");
+  btnScreenshot.textContent = t("screenshot");
+  btnRecord.textContent = presenter.isRecording() ? t("recordStop") : t("recordStart");
+  btnMute.textContent = mutedState ? t("unmute") : t("mute");
+  btnPeripherals.textContent = t("peripherals");
+  btnHelp.title = t("helpTitle");
+  stage.dataset.dragLabel = t("dragOverlay");
+  btnDevtoolsToggle.textContent = devtoolsCollapsed ? t("devtoolsOpen") : t("devtoolsClose");
+
+  const tabLabels: Record<string, HostMessageKey> = {
+    console: "tabConsole",
+    trace: "tabTrace",
+    graphics: "tabGraphics",
+    quotas: "tabQuotas",
+    serial: "tabSerial",
+  };
+  devtools.querySelectorAll<HTMLButtonElement>(".tab").forEach((tabBtn) => {
+    const key = tabLabels[tabBtn.dataset.tab ?? ""];
+    if (key) tabBtn.textContent = t(key);
+  });
+
+  if (!helpModal.classList.contains("hidden")) renderHelpModal();
+  if (rerenderPanels) {
+    renderAppSelect();
+    renderLauncher();
+    renderPeripheralsPanel();
+    if (!devtoolsCollapsed) renderDevtools();
+  }
+}
 
 for (const b of listBoardProfiles()) {
   if (!b.display) continue;
@@ -304,7 +493,7 @@ function rebuildCatalogItems(): void {
 
 function renderAppSelect(): void {
   const prevValue = currentCatalogId ?? appSelect.value;
-  appSelect.innerHTML = `<option value="">-- Apps (${catalogItems.length}) --</option>`;
+  appSelect.innerHTML = `<option value="">${escapeHtml(t("appsPlaceholder", { count: catalogItems.length }))}</option>`;
   const userEntries = catalogItems.filter((a) => a.externalStorage);
   const builtinEntries = catalogItems.filter((a) => !a.externalStorage);
 
@@ -322,8 +511,8 @@ function renderAppSelect(): void {
   };
 
   if (userEntries.length > 0) {
-    appendGroup(`Installed Apps (${userEntries.length})`, userEntries);
-    appendGroup(`Built-in Apps (${builtinEntries.length})`, builtinEntries);
+    appendGroup(t("appsInstalledGroup", { count: userEntries.length }), userEntries);
+    appendGroup(t("appsBuiltinGroup", { count: builtinEntries.length }), builtinEntries);
   } else {
     for (const item of builtinEntries) {
       const opt = document.createElement("option");
@@ -401,7 +590,7 @@ function renderLauncher(): void {
         })
         .join("")}
     </div>
-    <div class="launcher-footer">Click an app to launch · Drop .wasm / .mpxsim to install</div>
+    <div class="launcher-footer">${escapeHtml(t("launcherFooter"))}</div>
   `;
 
   launcherEl.querySelectorAll<HTMLButtonElement>("[data-app-id]").forEach((btn) => {
@@ -480,9 +669,16 @@ const router = new HostRouter(currentBoard, presenter, {
     statusBadge.className = `badge ${snap.lifecycle === "running" ? "ok" : snap.lifecycle === "failed" ? "err" : ""}`;
     fpsPill.textContent = `${snap.graphics.fps} FPS · ${snap.graphics.frameCount}f`;
     const frameUs = snap.graphics.lastFrameUs;
+    const busyPct = snap.graphics.workerBusyPercent ?? 0;
     const linearMemKib = Math.round(snap.quotas.linearMemoryBytes / 1024);
-    const guestCore =
-      snap.graphics.fps > 0 || frameUs > 0 ? Math.min(99, Math.max(1, Math.round((frameUs * 100) / 16667))) : 0;
+    perfHistory.push({
+      fps: snap.graphics.fps,
+      frameMs: Math.round((frameUs / 1000) * 100) / 100,
+      busyPct,
+    });
+    if (perfHistory.length > 60) perfHistory.shift();
+    const renderDuty = snap.graphics.fps > 0 || frameUs > 0 ? Math.min(99, Math.max(1, Math.round((frameUs * 100) / 16667))) : 0;
+    const guestCore = Math.min(99, Math.max(busyPct, renderDuty));
     const sysCore = snap.graphics.fps > 0 ? Math.min(45, 4 + Math.floor(guestCore / 5)) : 2;
     const cpuTotal = Math.floor((sysCore + guestCore) / 2);
     sysui.setPerfMetrics(snap.graphics.fps, frameUs, linearMemKib, snap.graphics.frameCount);
@@ -524,7 +720,7 @@ const router = new HostRouter(currentBoard, presenter, {
     runningCatalogIndex = -1;
     currentCatalogId = null;
     suspended = false;
-    btnSuspend.textContent = "Suspend";
+    btnSuspend.textContent = t("suspend");
     btnSuspend.classList.remove("active");
     if (diagnostic) {
       statusBadge.textContent = `err: ${diagnostic.code}`;
@@ -549,7 +745,7 @@ const sysui = new SysUiController(presenter, {
       router.setPresenterPaused(false);
       router.sendCmd({ type: "resume" });
       suspended = false;
-      btnSuspend.textContent = "Suspend";
+      btnSuspend.textContent = t("suspend");
       btnSuspend.classList.remove("active");
       statusBadge.textContent = "running";
       statusBadge.className = "badge ok";
@@ -577,7 +773,7 @@ const sysui = new SysUiController(presenter, {
       currentPkg = null;
       currentCatalogId = null;
       suspended = false;
-      btnSuspend.textContent = "Suspend";
+      btnSuspend.textContent = t("suspend");
       btnSuspend.classList.remove("active");
       appSelect.value = "";
       statusBadge.textContent = "hall";
@@ -635,6 +831,7 @@ const sysui = new SysUiController(presenter, {
   onSetLocale(tag) {
     localeSelect.value = tag;
     router.setLocale(tag);
+    applyHostI18n();
     persistSystemSettings(true);
   },
   onSetTheme(themeMode) {
@@ -687,7 +884,7 @@ function noteUserActivity(): void {
 function updatePowerStateBadge(): void {
   const pill = sidePanel.querySelector("#pwr-state-pill") as HTMLElement | null;
   if (pill) {
-    pill.textContent = rebooting ? "Rebooting" : screenOn ? "Awake" : "Sleeping";
+    pill.textContent = rebooting ? t("stateRebooting") : screenOn ? t("stateAwake") : t("stateSleeping");
     pill.className = `badge ${rebooting ? "warn" : screenOn ? "ok" : ""}`;
   }
 }
@@ -703,7 +900,7 @@ function enterSleep(reason: string): void {
   presenter.setPerfHud({ visible: false });
   presenter.setBrightness(0, false);
   dimLayer.classList.add("sleeping");
-  dimLayer.innerHTML = `<span class="sleep-hint">Sleeping (${escapeHtml(reason)}) · Press green Power Key to wake</span>`;
+  dimLayer.innerHTML = `<span class="sleep-hint">${escapeHtml(t("sleepingHint", { reason }))}</span>`;
   statusBadge.textContent = "sleep";
   statusBadge.className = "badge";
   updatePowerStateBadge();
@@ -749,7 +946,7 @@ function rebootD1001(): void {
   updatePowerStateBadge();
   dimLayer.classList.remove("sleeping");
   dimLayer.classList.add("rebooting");
-  dimLayer.innerHTML = `<span class="sleep-hint">Rebooting Seeed reTerminal D1001…</span>`;
+  dimLayer.innerHTML = `<span class="sleep-hint">${escapeHtml(t("rebootingHint"))}</span>`;
   presenter.setPerfHud({ visible: false });
   presenter.setBrightness(0, false);
   statusBadge.textContent = "rebooting";
@@ -825,11 +1022,11 @@ function renderStorageCard(): void {
   const hiddenCount = hiddenBuiltinAppIds.size;
 
   card.innerHTML = `
-    <h4>Storage &amp; Installed Apps <span id="storage-apps-badge" class="badge ${userCount > 0 ? "ok" : ""}">${userCount} user · ${userKib} KiB</span></h4>
+    <h4>${escapeHtml(t("storageAppsTitle"))} <span id="storage-apps-badge" class="badge ${userCount > 0 ? "ok" : ""}">${escapeHtml(t("storageAppsBadge", { count: userCount, kib: userKib }))}</span></h4>
     <div id="installed-apps-list" class="installed-apps-list">
       ${
         userCount === 0
-          ? `<div class="storage-empty">Drop or open any <code>.mpxsim</code> / <code>.wasm</code> file to install it persistently into App Hall.</div>`
+          ? `<div class="storage-empty">${t("storageEmptyHtml")}</div>`
           : installedUserApps
               .map(
                 (app) => `
@@ -838,8 +1035,8 @@ function renderStorageCard(): void {
               <div class="installed-app-title">${escapeHtml(app.title)}</div>
               <div class="installed-app-sub">${escapeHtml(app.appId)} · v${escapeHtml(app.version)} · ${Math.max(1, Math.round(app.sizeBytes / 1024))} KiB</div>
             </div>
-            <button class="btn-sm" data-launch-user-app="${escapeHtml(app.id)}" type="button" title="Launch ${escapeHtml(app.title)}">Run</button>
-            <button class="btn-sm danger" data-remove-user-app="${escapeHtml(app.id)}" type="button" title="Uninstall ${escapeHtml(app.title)}">×</button>
+            <button class="btn-sm" data-launch-user-app="${escapeHtml(app.id)}" type="button" title="${escapeHtml(t("run"))} ${escapeHtml(app.title)}">${escapeHtml(t("run"))}</button>
+            <button class="btn-sm danger" data-remove-user-app="${escapeHtml(app.id)}" type="button" title="${escapeHtml(t("serialUninstall"))} ${escapeHtml(app.title)}">×</button>
           </div>
         `,
               )
@@ -849,10 +1046,10 @@ function renderStorageCard(): void {
     <div class="row" style="margin-top:6px;margin-bottom:0;gap:6px;">
       ${
         hiddenCount > 0
-          ? `<button id="btn-restore-builtins" class="btn-sm" style="flex:1;" type="button">Restore Built-ins (${hiddenCount})</button>`
+          ? `<button id="btn-restore-builtins" class="btn-sm" style="flex:1;" type="button">${escapeHtml(t("restoreBuiltins", { count: hiddenCount }))}</button>`
           : ""
       }
-      <button id="btn-reset-settings" class="btn-sm" style="flex:1;" type="button" title="Reset persisted theme, language, brightness, volume, and power settings">Reset Settings</button>
+      <button id="btn-reset-settings" class="btn-sm" style="flex:1;" type="button">${escapeHtml(t("resetSettings"))}</button>
     </div>
   `;
 
@@ -920,14 +1117,16 @@ async function installAndLaunchAppFile(bytes: Uint8Array, fileName: string): Pro
   refreshCatalogEverywhere(true);
 
   const entry = catalogItems.find((a) => a.id === id);
+  const sizeKib = Math.max(1, Math.round(bytes.byteLength / 1024));
   logs.push({
     sequence: logs.length + 1,
     timestampUs: 0,
     level: 2,
     source: "host",
     appId: pkg.appId,
-    message: `Installed ${pkg.title} (${Math.max(1, Math.round(bytes.byteLength / 1024))} KiB) to Extension Storage.`,
+    message: `Installed ${pkg.title} (${sizeKib} KiB) to Extension Storage.`,
   });
+  showToast(t("toastInstalled", { title: pkg.title, kib: sizeKib }), "ok");
   scheduleDevtoolsRender();
 
   if (entry) {
@@ -948,7 +1147,7 @@ function stopActiveGuestSessionQuietly(): void {
   currentPkg = null;
   currentCatalogId = null;
   suspended = false;
-  btnSuspend.textContent = "Suspend";
+  btnSuspend.textContent = t("suspend");
   btnSuspend.classList.remove("active");
   btnControl.classList.remove("active");
   presenter.setPerfHud({ visible: false });
@@ -994,6 +1193,16 @@ async function uninstallCatalogApp(appIndex: number, fromExternalUi: boolean): P
     appId: entry.appId,
     message: `Uninstalled ${entry.title} (${entry.appId}) and cleared saved app data.`,
   });
+  showToast(
+    t("toastUninstalled", { title: entry.title }),
+    "info",
+    entry.externalStorage
+      ? undefined
+      : {
+          label: t("restoreBuiltins", { count: hiddenBuiltinAppIds.size }),
+          onClick: () => void restoreHiddenBuiltinApps(),
+        },
+  );
   scheduleDevtoolsRender();
 }
 
@@ -1018,6 +1227,7 @@ async function formatExternalStorageApps(): Promise<void> {
     appId: "",
     message: `Formatted Extension Storage (${removed.length} user app${removed.length === 1 ? "" : "s"} removed).`,
   });
+  showToast(t("toastFormattedExt", { count: removed.length }), "warn");
   scheduleDevtoolsRender();
 }
 
@@ -1035,6 +1245,7 @@ async function restoreHiddenBuiltinApps(): Promise<void> {
     appId: "",
     message: "Restored all built-in apps to System Storage.",
   });
+  showToast(t("toastRestoredBuiltins"), "ok");
   scheduleDevtoolsRender();
 }
 
@@ -1051,7 +1262,7 @@ function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
   hiddenBuiltinAppIds = new Set(settings.hiddenBuiltinAppIds);
 
   btnMute.classList.toggle("active", mutedState);
-  btnMute.textContent = mutedState ? "Unmute" : "Mute";
+  btnMute.textContent = mutedState ? t("unmute") : t("mute");
   router.setLocale(settings.locale);
   router.setVolume(volumePercent, mutedState);
   presenter.setBrightness(brightness, screenOn);
@@ -1100,7 +1311,10 @@ function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
 async function resetSystemSettingsToDefaults(): Promise<void> {
   await clearSystemSettings();
   applySystemSettingsToUi({ ...DEFAULT_SYSTEM_SETTINGS, hiddenBuiltinAppIds: [] });
+  applyHostI18n(false);
   refreshCatalogEverywhere(true);
+  renderPeripheralsPanel();
+  if (!devtoolsCollapsed) renderDevtools();
   logs.push({
     sequence: logs.length + 1,
     timestampUs: 0,
@@ -1109,6 +1323,7 @@ async function resetSystemSettingsToDefaults(): Promise<void> {
     appId: "",
     message: "Reset persisted system settings and restored built-in apps to defaults.",
   });
+  showToast(t("toastResetSettings"), "info");
   scheduleDevtoolsRender();
 }
 
@@ -1183,7 +1398,7 @@ function suspendCurrentAppToHall(): void {
     router.setPresenterPaused(true);
     router.sendCmd({ type: "suspend" });
     suspended = true;
-    btnSuspend.textContent = "Resume";
+    btnSuspend.textContent = t("resume");
     btnSuspend.classList.add("active");
     if (runningCatalogIndex >= 0) {
       sysui.setAppSnapshotCover(runningCatalogIndex, thumbRgba, 200);
@@ -1421,26 +1636,26 @@ function renderPeripheralsPanel(): void {
 
   sidePanel.innerHTML = `
     <div class="card">
-      <h4>Display & Audio <span>${displayMeta}${audioMeta}</span></h4>
-      <div class="row"><span>Backlight</span><input id="rng-bright" type="range" min="0" max="100" value="${brightness}" /><span id="val-bright">${brightness}%</span></div>
-      <div class="row"><span>Volume</span><input id="rng-vol" type="range" min="0" max="100" value="${volumePercent}" /><span id="val-vol">${volumePercent}%</span></div>
+      <h4>${escapeHtml(t("displayAudio"))} <span>${displayMeta}${audioMeta}</span></h4>
+      <div class="row"><span>${escapeHtml(t("backlight"))}</span><input id="rng-bright" type="range" min="0" max="100" value="${brightness}" /><span id="val-bright">${brightness}%</span></div>
+      <div class="row"><span>${escapeHtml(t("volume"))}</span><input id="rng-vol" type="range" min="0" max="100" value="${volumePercent}" /><span id="val-vol">${volumePercent}%</span></div>
       <div class="row">
-        <label><input id="chk-safe" type="checkbox" ${presenter.showSafeInset ? "checked" : ""}/> Safe Inset</label>
-        <label><input id="chk-dirty" type="checkbox" ${presenter.showDirtyHeatmap ? "checked" : ""}/> Dirty Rects</label>
+        <label><input id="chk-safe" type="checkbox" ${presenter.showSafeInset ? "checked" : ""}/> ${escapeHtml(t("safeInset"))}</label>
+        <label><input id="chk-dirty" type="checkbox" ${presenter.showDirtyHeatmap ? "checked" : ""}/> ${escapeHtml(t("dirtyRects"))}</label>
       </div>
     </div>
 
     <div class="card">
-      <h4>Keys & D-Pad</h4>
+      <h4>${escapeHtml(t("keysDpad"))}</h4>
       <div class="btn-grid">
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_BACK}">Back</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_UP}">▲ Up</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_MENU}">Menu</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_LEFT}">◀ Left</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_CONFIRM}">● OK</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_RIGHT}">▶ Right</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_BACK}">${escapeHtml(t("keyBack"))}</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_UP}">${escapeHtml(t("keyUp"))}</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_MENU}">${escapeHtml(t("keyMenu"))}</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_LEFT}">${escapeHtml(t("keyLeft"))}</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_CONFIRM}">${escapeHtml(t("keyOk"))}</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_RIGHT}">${escapeHtml(t("keyRight"))}</button>
         <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST}">X</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_DOWN}">▼ Down</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_DOWN}">${escapeHtml(t("keyDown"))}</button>
         <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH}">A</button>
       </div>
     </div>
@@ -1448,12 +1663,12 @@ function renderPeripheralsPanel(): void {
     ${
       p.imu
         ? `<div class="card">
-      <h4>Orientation / IMU <span>${imuBadge}</span></h4>
+      <h4>${escapeHtml(t("imuTitle"))} <span>${imuBadge}</span></h4>
       <div class="imu-orient-head">
-        <label for="imu-preset">Orientation</label>
+        <label for="imu-preset">${escapeHtml(t("imuOrientation"))}</label>
         <select id="imu-preset">
           ${ORIENTATION_PRESETS.map((pr) => `<option value="${pr.id}">${pr.label}</option>`).join("")}
-          <option value="custom">Custom</option>
+          <option value="custom">${escapeHtml(t("imuCustom"))}</option>
         </select>
       </div>
       <div class="imu-orient-body">
@@ -1470,10 +1685,10 @@ function renderPeripheralsPanel(): void {
             <input id="imu-gamma" class="imu-euler-input" type="number" step="1" value="0" />
             <span class="imu-euler-label">γ (gamma)</span>
           </div>
-          <button id="imu-reset" class="imu-reset-btn" type="button">Reset</button>
+          <button id="imu-reset" class="imu-reset-btn" type="button">${escapeHtml(t("imuReset"))}</button>
         </div>
         <div class="imu-stage-wrap">
-          <div id="imu-stage" class="imu-stage" title="Drag to rotate in 3D · Shift+drag to roll · Double-click to reset">
+          <div id="imu-stage" class="imu-stage" title="${escapeHtml(t("imuDragTitle"))}">
             <div class="imu-stage-camera">
               <div id="imu-device-3d" class="imu-device-3d">
                 <div class="imu-face imu-face-front">
@@ -1502,15 +1717,15 @@ function renderPeripheralsPanel(): void {
             </div>
             <span id="imu-g-badge" class="imu-g-badge">1.00g</span>
           </div>
-          <div class="imu-stage-hint">Drag 3D · Shift+drag roll</div>
+          <div class="imu-stage-hint">${escapeHtml(t("imuDragHint"))}</div>
         </div>
       </div>
       <div class="imu-accel-box">
         <div class="imu-accel-header">
-          <span class="imu-accel-title">Acceleration (m/s²)</span>
+          <span class="imu-accel-title">${escapeHtml(t("imuAccelTitle"))}</span>
           <div class="imu-seg" role="group" aria-label="Acceleration mode">
-            <button id="imu-mode-raw" class="active" type="button" title="Directly set total sensor (ax, ay, az) and sync 3D tilt">Total XYZ</button>
-            <button id="imu-mode-linear" type="button" title="Superimpose dynamic linear acceleration on top of fixed 3D gravity">+ Linear</button>
+            <button id="imu-mode-raw" class="active" type="button">${escapeHtml(t("imuTotalXyz"))}</button>
+            <button id="imu-mode-linear" type="button">${escapeHtml(t("imuPlusLinear"))}</button>
           </div>
         </div>
         <div class="imu-accel-grid">
@@ -1532,28 +1747,28 @@ function renderPeripheralsPanel(): void {
             </div>
           </div>
           <div class="imu-push-wrap">
-            <div id="imu-push-pad" class="imu-push-pad" title="Drag to tilt D1001 in 3D (screen-intuitive XY tilt)">
+            <div id="imu-push-pad" class="imu-push-pad">
               <svg class="imu-push-vec" viewBox="0 0 82 82" aria-hidden="true">
                 <line id="imu-push-line" x1="41" y1="41" x2="41" y2="41" stroke="#0f766e" stroke-width="2" stroke-linecap="round" />
               </svg>
               <div id="imu-push-puck" class="imu-push-puck"></div>
             </div>
-            <label class="imu-spring-label"><input id="imu-spring" type="checkbox" checked /> Spring</label>
+            <label class="imu-spring-label"><input id="imu-spring" type="checkbox" checked /> ${escapeHtml(t("imuSpring"))}</label>
           </div>
         </div>
       </div>
       <div id="imu-readout" class="imu-readout">A:  0.00,  0.00, +9.81 m/s²<br/>G:  0.00,  0.00,  0.00 rad/s</div>
       <div class="imu-actions-4">
-        <button id="imu-zero-g" class="btn-sm" title="Hold for 0g free-fall weightlessness">0g Hold</button>
-        <button id="imu-shake" class="btn-sm">Shake</button>
-        <button id="imu-fig8" class="btn-sm">Fig-8</button>
+        <button id="imu-zero-g" class="btn-sm">${escapeHtml(t("imuZeroG"))}</button>
+        <button id="imu-shake" class="btn-sm">${escapeHtml(t("imuShake"))}</button>
+        <button id="imu-fig8" class="btn-sm">${escapeHtml(t("imuFig8"))}</button>
         <label class="btn-sm" style="text-align:center;">
-          CSV
+          ${escapeHtml(t("imuCsv"))}
           <input id="imu-traj-file" type="file" accept=".csv,.json,.txt" hidden />
         </label>
       </div>
       <div class="row" style="margin-top:6px;margin-bottom:0;">
-        <span style="font-size:10.5px;">+X right, +Y up, +Z out</span>
+        <span style="font-size:10.5px;">${escapeHtml(t("imuAxesHint"))}</span>
         <span id="imu-traj-status" class="badge">idle</span>
       </div>
     </div>`
@@ -1563,25 +1778,25 @@ function renderPeripheralsPanel(): void {
     ${
       p.power
         ? `<div class="card">
-      <h4>Power &amp; Connectivity <span id="pwr-state-pill" class="badge ${screenOn ? "ok" : ""}">${screenOn ? "Awake" : "Sleeping"}</span></h4>
-      <div class="row"><span>Battery</span><input id="pwr-pct" type="range" min="0" max="100" value="${batteryPercent}" /><span id="pwr-val">${batteryPercent}%</span></div>
+      <h4>${escapeHtml(t("powerConnectivity"))} <span id="pwr-state-pill" class="badge ${screenOn ? "ok" : ""}">${escapeHtml(screenOn ? t("stateAwake") : t("stateSleeping"))}</span></h4>
+      <div class="row"><span>${escapeHtml(t("battery"))}</span><input id="pwr-pct" type="range" min="0" max="100" value="${batteryPercent}" /><span id="pwr-val">${batteryPercent}%</span></div>
       <div class="row">
-        <label><input id="pwr-usb" type="checkbox" ${batteryCharging ? "checked" : ""} /> USB Charging</label>
-        ${currentBoard.id === "reterminal-d1001" ? `<label><input id="pwr-wifi" type="checkbox" ${wifiEnabled ? "checked" : ""} /> Wi-Fi</label>` : ""}
+        <label><input id="pwr-usb" type="checkbox" ${batteryCharging ? "checked" : ""} /> ${escapeHtml(t("usbCharging"))}</label>
+        ${currentBoard.id === "reterminal-d1001" ? `<label><input id="pwr-wifi" type="checkbox" ${wifiEnabled ? "checked" : ""} /> ${escapeHtml(t("wifi"))}</label>` : ""}
       </div>
       ${
         currentBoard.id === "reterminal-d1001"
           ? `<div class="row">
-        <label><input id="pwr-autosleep" type="checkbox" ${autoSleepEnabled ? "checked" : ""} /> Auto-Sleep</label>
+        <label><input id="pwr-autosleep" type="checkbox" ${autoSleepEnabled ? "checked" : ""} /> ${escapeHtml(t("autoSleep"))}</label>
         <select id="pwr-autosleep-min" ${autoSleepEnabled ? "" : "disabled"} style="font-size:11px;padding:2px 6px;">
           ${[1, 2, 5, 10, 15, 30]
-            .map((m) => `<option value="${m}" ${m === autoSleepMinutes ? "selected" : ""}>${m} min</option>`)
+            .map((m) => `<option value="${m}" ${m === autoSleepMinutes ? "selected" : ""}>${escapeHtml(t("minUnit", { m }))}</option>`)
             .join("")}
         </select>
       </div>
       <div class="row" style="margin-bottom:0;gap:6px;">
-        <button id="btn-pwr-sleep" class="btn-sm" style="flex:1;" type="button" title="Short-press green Power Key">Sleep / Wake</button>
-        <button id="btn-pwr-reboot" class="btn-sm" style="flex:1;" type="button" title="Long-press green Power Key (1s)">Reboot (1s)</button>
+        <button id="btn-pwr-sleep" class="btn-sm" style="flex:1;" type="button">${escapeHtml(t("sleepWake"))}</button>
+        <button id="btn-pwr-reboot" class="btn-sm" style="flex:1;" type="button">${escapeHtml(t("reboot1s"))}</button>
       </div>`
           : ""
       }
@@ -1592,7 +1807,7 @@ function renderPeripheralsPanel(): void {
     ${
       p.gpioPins.length > 0
         ? `<div class="card">
-      <h4>Whitelisted GPIO <span>${p.gpioPins.length} pins</span></h4>
+      <h4>${escapeHtml(t("whitelistedGpio"))} <span>${escapeHtml(t("pinsCount", { count: p.gpioPins.length }))}</span></h4>
       <div id="gpio-list" class="btn-grid">
         ${p.gpioPins.map((pin) => `<button class="btn-sm" data-gpio="${pin}">GPIO ${pin}</button>`).join("")}
       </div>
@@ -2171,70 +2386,452 @@ function renderPeripheralsPanel(): void {
   renderStorageCard();
 }
 
+// ---- Web Serial MPX1 Hardware Companion Helpers ----
+function stopSerialLogStream(): void {
+  serialLogPolling = false;
+  if (serialLogTimer !== 0) {
+    window.clearInterval(serialLogTimer);
+    serialLogTimer = 0;
+  }
+}
+
+async function refreshSerialDevice(): Promise<void> {
+  if (!serialClient.isConnected() || serialBusy) return;
+  serialBusy = true;
+  try {
+    serialDeviceStatus = await serialClient.getDeviceStatus();
+    serialDeviceApps = await serialClient.listAllApps();
+  } catch (err) {
+    showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+  } finally {
+    serialBusy = false;
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  }
+}
+
+function startSerialLogStream(): void {
+  if (!serialClient.isConnected() || serialLogPolling) return;
+  serialLogPolling = true;
+  const poll = async () => {
+    if (!serialClient.isConnected() || !serialLogPolling || serialBusy) return;
+    try {
+      for (let i = 0; i < 6; i++) {
+        const page = await serialClient.readLogPage(serialLogSession, serialLogSeq);
+        serialLogSession = page.session;
+        serialLogSeq = page.nextSequence;
+        if (page.entry) {
+          const e = page.entry;
+          serialLogs.push(`[#${e.sequence}] [${e.source}] ${(e.timestampUs / 1000).toFixed(1)}ms ${e.message}`);
+          if (serialLogs.length > 400) serialLogs.shift();
+        }
+        if (!page.hasMore) break;
+      }
+      if (!devtoolsCollapsed && activeTab === "serial") scheduleDevtoolsRender();
+    } catch {
+      // ignore transient poll error while busy
+    }
+  };
+  void poll();
+  serialLogTimer = window.setInterval(() => void poll(), 900);
+  if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+}
+
+async function captureSerialScreen(): Promise<void> {
+  if (!serialClient.isConnected() || serialBusy) return;
+  serialBusy = true;
+  if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  try {
+    const frame = await serialClient.captureScreenshot();
+    if (serialCaptureUrl) URL.revokeObjectURL(serialCaptureUrl);
+    const blob = new Blob([frame.bytes as BlobPart], { type: "image/jpeg" });
+    serialCaptureUrl = URL.createObjectURL(blob);
+    serialCaptureMeta = { width: frame.width, height: frame.height };
+    showToast(t("toastSerialCaptured", { w: frame.width, h: frame.height }), "ok");
+  } catch (err) {
+    showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+  } finally {
+    serialBusy = false;
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  }
+}
+
+async function pushMpkToSerialDevice(file: File): Promise<void> {
+  if (!serialClient.isConnected() || serialBusy) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const rawStem = file.name.replace(/\.(mpk|bin|mpxsim)$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "app";
+  const appId = rawStem.includes(".") ? rawStem : `micropixel.${rawStem}`;
+  serialBusy = true;
+  serialInstallStatus = t("serialInstalling", { name: file.name, pct: 0 });
+  if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  try {
+    await serialClient.installMpk(appId, bytes, (pct) => {
+      serialInstallStatus = t("serialInstalling", { name: file.name, pct });
+      if (!devtoolsCollapsed && activeTab === "serial") scheduleDevtoolsRender();
+    });
+    showToast(t("toastSerialInstalled", { appId }), "ok");
+    serialInstallStatus = null;
+    serialBusy = false;
+    await refreshSerialDevice();
+  } catch (err) {
+    serialInstallStatus = null;
+    serialBusy = false;
+    showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+  }
+}
+
+function renderSparklineSvg(values: number[], maxVal: number, stroke: string): string {
+  const w = 240;
+  const h = 44;
+  if (values.length < 2) {
+    return `<svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line x1="0" y1="${h - 2}" x2="${w}" y2="${h - 2}" stroke="${stroke}" stroke-opacity="0.3" stroke-width="1.5" /></svg>`;
+  }
+  const hi = Math.max(maxVal, ...values, 1);
+  const pts = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * w;
+      const y = h - 3 - Math.min(1, Math.max(0, v / hi)) * (h - 6);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const area = `0,${h} ${pts} ${w},${h}`;
+  return `<svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <polygon points="${area}" fill="${stroke}" fill-opacity="0.14" />
+    <polyline points="${pts}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
+  </svg>`;
+}
+
+function renderQuotaBar(label: string, valueText: string, used: number, max: number): string {
+  const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
+  const tone = pct >= 85 ? "err" : pct >= 65 ? "warn" : "ok";
+  return `
+    <div class="quota-item">
+      <div class="quota-head"><strong>${escapeHtml(label)}</strong><span>${pct}%</span></div>
+      <div class="quota-val">${escapeHtml(valueText)}</div>
+      <div class="quota-track"><div class="quota-fill ${tone}" style="width:${pct}%"></div></div>
+    </div>
+  `;
+}
+
 // ---- Render DevTools Drawer (zero overhead when collapsed) ----
 function renderDevtools(): void {
   if (devtoolsCollapsed) return;
   if (activeTab === "console") {
-    const filtered = logs.filter((l) => logFilterSource === "all" || l.source === logFilterSource);
+    const query = logSearchQuery.trim().toLowerCase();
+    const filtered = logs.filter((l) => {
+      if (logFilterSource !== "all" && l.source !== logFilterSource) return false;
+      if (query && !l.message.toLowerCase().includes(query) && !l.appId.toLowerCase().includes(query)) return false;
+      return true;
+    });
+    const hadFocus = document.activeElement?.id === "log-search";
+    const selStart = hadFocus ? (document.activeElement as HTMLInputElement).selectionStart : null;
+
     devtoolsBody.innerHTML = `
-      <div class="row" style="margin-bottom:6px;">
-        <div>
-          <button class="btn-sm" id="flt-all">All</button>
-          <button class="btn-sm" id="flt-app">App</button>
-          <button class="btn-sm" id="flt-host">Host</button>
-          <button class="btn-sm" id="flt-clear">Clear</button>
+      <div class="dt-toolbar">
+        <div class="dt-btn-group">
+          <button class="btn-sm ${logFilterSource === "all" ? "active" : ""}" id="flt-all">${escapeHtml(t("filterAll"))}</button>
+          <button class="btn-sm ${logFilterSource === "app" ? "active" : ""}" id="flt-app">${escapeHtml(t("filterApp"))}</button>
+          <button class="btn-sm ${logFilterSource === "host" ? "active" : ""}" id="flt-host">${escapeHtml(t("filterHost"))}</button>
         </div>
-        <span class="badge">${filtered.length} entries</span>
+        <input id="log-search" class="dt-search" type="search" value="${escapeHtml(logSearchQuery)}" placeholder="${escapeHtml(t("searchLogsPlaceholder"))}" />
+        <div class="dt-btn-group">
+          <button class="btn-sm" id="flt-copy">${escapeHtml(t("copy"))}</button>
+          <button class="btn-sm" id="flt-export">${escapeHtml(t("exportDiag"))}</button>
+          <button class="btn-sm" id="flt-clear">${escapeHtml(t("clear"))}</button>
+        </div>
+        <span class="badge">${filtered.length}</span>
       </div>
-      <div>${filtered
-        .slice(-200)
-        .map(
-          (l) =>
-            `<div class="log-line lvl-${l.level}">[${l.sequence}] [${l.source}] ${(l.timestampUs / 1000).toFixed(1)}ms ${escapeHtml(l.message)}</div>`,
-        )
-        .join("")}</div>
+      <div class="dt-log-list">${
+        filtered.length === 0
+          ? `<div class="badge">${escapeHtml(t("noLogs"))}</div>`
+          : filtered
+              .slice(-200)
+              .map(
+                (l) =>
+                  `<div class="log-line lvl-${l.level}">[${l.sequence}] [${l.source}] ${(l.timestampUs / 1000).toFixed(1)}ms ${escapeHtml(l.message)}</div>`,
+              )
+              .join("")
+      }</div>
     `;
     devtoolsBody.querySelector("#flt-all")!.addEventListener("click", () => { logFilterSource = "all"; renderDevtools(); });
     devtoolsBody.querySelector("#flt-app")!.addEventListener("click", () => { logFilterSource = "app"; renderDevtools(); });
     devtoolsBody.querySelector("#flt-host")!.addEventListener("click", () => { logFilterSource = "host"; renderDevtools(); });
     devtoolsBody.querySelector("#flt-clear")!.addEventListener("click", () => { logs.length = 0; renderDevtools(); });
+    devtoolsBody.querySelector("#flt-copy")!.addEventListener("click", async () => {
+      const text = filtered.map((l) => `[${l.sequence}] [${l.source}] ${(l.timestampUs / 1000).toFixed(1)}ms ${l.message}`).join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(t("toastLogsCopied", { count: filtered.length }), "ok");
+      } catch {
+        // ignore clipboard denial
+      }
+    });
+    devtoolsBody.querySelector("#flt-export")!.addEventListener("click", () => {
+      const report = {
+        exportedAt: new Date().toISOString(),
+        board: currentBoard.id,
+        locale: localeSelect.value,
+        executionMode: router.getExecutionMode(),
+        snapshot: latestSnapshot,
+        perfHistory: perfHistory.slice(-60),
+        logs: logs.slice(-400),
+      };
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `micropixel-diag-${currentBoard.id}-${Date.now()}.json`;
+      a.click();
+      showToast(t("toastDiagExported"), "ok");
+    });
+    const searchEl = devtoolsBody.querySelector("#log-search") as HTMLInputElement;
+    searchEl.oninput = () => {
+      logSearchQuery = searchEl.value;
+      renderDevtools();
+    };
+    if (hadFocus) {
+      searchEl.focus();
+      if (selStart !== null) searchEl.setSelectionRange(selStart, selStart);
+    }
     return;
   }
   if (activeTab === "trace") {
     devtoolsBody.innerHTML = traces
       .slice(-150)
       .map(
-        (t) =>
-          `<div class="log-line">[#${t.sequence}] ${(t.timestampUs / 1000).toFixed(2)}ms ${t.kind} svc=${t.serviceId} op=${t.methodOrEvent} st=${t.status}</div>`,
+        (tItem) =>
+          `<div class="log-line">[#${tItem.sequence}] ${(tItem.timestampUs / 1000).toFixed(2)}ms ${tItem.kind} svc=${tItem.serviceId} op=${tItem.methodOrEvent} st=${tItem.status}</div>`,
       )
-      .join("") || `<div class="badge">Trace sampling active — interact with app to record ABI calls.</div>`;
+      .join("") || `<div class="badge">${escapeHtml(t("traceWaiting"))}</div>`;
     return;
   }
   if (activeTab === "graphics") {
     const g = latestSnapshot?.graphics;
+    const renderMs = g ? g.lastFrameUs / 1000 : 0;
+    const busyPct = g?.workerBusyPercent ?? 0;
+    // Rough ESP32-P4 reference estimate (12x scaling over desktop Wasm JIT, capped at 99%)
+    const estP4Pct = g && (g.fps > 0 || renderMs > 0) ? Math.min(99, Math.max(busyPct, Math.round(renderMs * 12 * 6))) : 0;
+    const fpsSeries = perfHistory.map((p) => p.fps);
+    const msSeries = perfHistory.map((p) => p.frameMs);
     devtoolsBody.innerHTML = `
       <div class="quota-grid">
-        <div class="quota-item"><strong>Mode</strong><div>${g?.mode ?? "none"}</div></div>
-        <div class="quota-item"><strong>FPS</strong><div>${g?.fps ?? 0}</div></div>
-        <div class="quota-item"><strong>Frames Presented</strong><div>${g?.frameCount ?? 0}</div></div>
-        <div class="quota-item"><strong>Last Frame Cost</strong><div>${g ? (g.lastFrameUs / 1000).toFixed(2) : "0"} ms</div></div>
-        <div class="quota-item"><strong>Last Damage Regions</strong><div>${g?.lastDamageCount ?? 0}</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricMode"))}</strong><div class="quota-val">${g?.mode ?? "none"}</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricFps"))}</strong><div class="quota-val">${g?.fps ?? 0}</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricFrames"))}</strong><div class="quota-val">${g?.frameCount ?? 0}</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricRenderCost"))}</strong><div class="quota-val">${renderMs.toFixed(2)} ms</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricWorkerBusy"))}</strong><div class="quota-val">${busyPct}%</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricEstP4Cpu"))}</strong><div class="quota-val">~${estP4Pct}%</div></div>
+        <div class="quota-item"><strong>${escapeHtml(t("metricDamage"))}</strong><div class="quota-val">${g?.lastDamageCount ?? 0}</div></div>
       </div>
+      <div class="sparkline-grid">
+        <div class="sparkline-card">
+          <div class="sparkline-head"><span>${escapeHtml(t("fpsHistory"))}</span><strong>${g?.fps ?? 0} FPS</strong></div>
+          ${renderSparklineSvg(fpsSeries, 60, "#0f766e")}
+        </div>
+        <div class="sparkline-card">
+          <div class="sparkline-head"><span>${escapeHtml(t("frameTimeHistory"))}</span><strong>${renderMs.toFixed(2)} ms</strong></div>
+          ${renderSparklineSvg(msSeries, 16.67, "#d97706")}
+        </div>
+      </div>
+      <div class="perf-note">${escapeHtml(t("cpuDiffNote"))}</div>
     `;
     return;
   }
+  if (activeTab === "serial") {
+    const supported = WebSerialMpx1Client.isSupported();
+    const connected = serialClient.isConnected();
+    if (!supported) {
+      devtoolsBody.innerHTML = `
+        <div class="serial-banner warn">${escapeHtml(t("serialUnsupported"))}</div>
+      `;
+      return;
+    }
+    const st = serialDeviceStatus;
+    devtoolsBody.innerHTML = `
+      <div class="dt-toolbar">
+        <span class="badge ${connected ? "ok" : ""}" id="serial-state-badge">${escapeHtml(connected ? t("serialConnected") : t("serialDisconnected"))}</span>
+        <button id="btn-serial-connect" class="btn-sm ${connected ? "danger" : "active"}" type="button" ${serialBusy ? "disabled" : ""}>
+          ${escapeHtml(connected ? t("serialDisconnect") : t("serialConnect"))}
+        </button>
+        ${
+          connected
+            ? `
+          <button id="btn-serial-refresh" class="btn-sm" type="button" ${serialBusy ? "disabled" : ""}>${escapeHtml(t("serialRefresh"))}</button>
+          <button id="btn-serial-capture" class="btn-sm" type="button" ${serialBusy ? "disabled" : ""}>${escapeHtml(t("serialCapture"))}</button>
+          <button id="btn-serial-logs" class="btn-sm ${serialLogPolling ? "active" : ""}" type="button">${escapeHtml(serialLogPolling ? t("serialStopLogs") : t("serialStreamLogs"))}</button>
+          <label class="btn-sm" style="cursor:pointer;">
+            ${escapeHtml(t("serialPushMpk"))}
+            <input id="file-serial-mpk" type="file" accept=".mpk" hidden />
+          </label>
+          <button id="btn-serial-reboot" class="btn-sm danger" type="button" ${serialBusy ? "disabled" : ""}>${escapeHtml(t("serialReboot"))}</button>
+        `
+            : ""
+        }
+        ${serialInstallStatus ? `<span class="badge warn">${escapeHtml(serialInstallStatus)}</span>` : ""}
+      </div>
+      ${
+        !connected
+          ? `<div class="serial-banner">${escapeHtml(t("serialHint"))}</div>`
+          : `
+        ${
+          st
+            ? `<div class="quota-grid" style="margin-bottom:8px;">
+          <div class="quota-item"><strong>Board / Chip</strong><div class="quota-val">${escapeHtml(st.board)} · ${escapeHtml(st.chip)}</div></div>
+          <div class="quota-item"><strong>Firmware</strong><div class="quota-val">${escapeHtml(st.firmwareVersion)}</div></div>
+          <div class="quota-item"><strong>Free SRAM / PSRAM</strong><div class="quota-val">${Math.round(st.freeSramBytes / 1024)} KiB / ${(st.freePsramBytes / (1024 * 1024)).toFixed(1)} MiB</div></div>
+          <div class="quota-item"><strong>Storage</strong><div class="quota-val">${(st.storeUsedBytes / 1024).toFixed(0)} / ${(st.storeTotalBytes / 1024).toFixed(0)} KiB</div></div>
+          <div class="quota-item"><strong>Active App</strong><div class="quota-val">${escapeHtml(st.activeAppId || "-")} (${escapeHtml(st.lifecycle)})</div></div>
+          <div class="quota-item"><strong>Display / Wi-Fi</strong><div class="quota-val">${st.displayWidth}×${st.displayHeight} · ${st.wifiConnected ? "Wi-Fi ON" : "Wi-Fi OFF"}</div></div>
+        </div>`
+            : ""
+        }
+        <div class="serial-columns">
+          <div class="serial-col">
+            <div class="serial-col-title">${escapeHtml(t("serialDeviceApps"))} (${serialDeviceApps.length})</div>
+            ${
+              serialDeviceApps.length === 0
+                ? `<div class="storage-empty">${escapeHtml(t("serialNoDeviceApps"))}</div>`
+                : serialDeviceApps
+                    .map(
+                      (app) => `
+                <div class="installed-app-row">
+                  <div class="installed-app-meta">
+                    <div class="installed-app-title">${escapeHtml(app.displayName)} ${app.active ? '<span class="badge ok">running</span>' : ""}</div>
+                    <div class="installed-app-sub">${escapeHtml(app.appId)} · v${escapeHtml(app.version)} · ${Math.round(app.bundleSize / 1024)} KiB</div>
+                  </div>
+                  <button class="btn-sm" data-serial-start="${escapeHtml(app.appId)}" type="button">${escapeHtml(t("serialStart"))}</button>
+                  <button class="btn-sm" data-serial-stop="${escapeHtml(app.appId)}" type="button">${escapeHtml(t("serialStop"))}</button>
+                  <button class="btn-sm danger" data-serial-uninstall="${escapeHtml(app.appId)}" type="button">${escapeHtml(t("serialUninstall"))}</button>
+                </div>
+              `,
+                    )
+                    .join("")
+            }
+          </div>
+          <div class="serial-col">
+            <div class="serial-col-title">${escapeHtml(t("serialHardwareCapture"))}</div>
+            ${
+              serialCaptureUrl
+                ? `<div class="serial-capture-wrap">
+                    <img src="${serialCaptureUrl}" alt="Hardware screenshot" class="serial-capture-img" />
+                    <div class="installed-app-sub">${serialCaptureMeta ? `${serialCaptureMeta.width}×${serialCaptureMeta.height} JPEG` : ""}</div>
+                  </div>`
+                : `<div class="storage-empty">${escapeHtml(t("serialNoCapture"))}</div>`
+            }
+          </div>
+          <div class="serial-col">
+            <div class="serial-col-title">${escapeHtml(t("serialLogsTitle"))} (${serialLogs.length})</div>
+            <div class="serial-log-box">
+              ${
+                serialLogs.length === 0
+                  ? `<div class="badge">${escapeHtml(t("serialNoLogs"))}</div>`
+                  : serialLogs.slice(-80).map((line) => `<div class="log-line">${escapeHtml(line)}</div>`).join("")
+              }
+            </div>
+          </div>
+        </div>
+      `
+      }
+    `;
+
+    devtoolsBody.querySelector("#btn-serial-connect")?.addEventListener("click", async () => {
+      if (serialClient.isConnected()) {
+        stopSerialLogStream();
+        await serialClient.disconnect();
+        serialDeviceStatus = null;
+        serialDeviceApps = [];
+        renderDevtools();
+        return;
+      }
+      serialBusy = true;
+      renderDevtools();
+      try {
+        await serialClient.connect(115200);
+        serialDeviceStatus = await serialClient.getDeviceStatus();
+        serialDeviceApps = await serialClient.listAllApps();
+        showToast(t("toastSerialConnected", { board: serialDeviceStatus.board }), "ok");
+      } catch (err) {
+        await serialClient.disconnect();
+        showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+      } finally {
+        serialBusy = false;
+        renderDevtools();
+      }
+    });
+    devtoolsBody.querySelector("#btn-serial-refresh")?.addEventListener("click", () => void refreshSerialDevice());
+    devtoolsBody.querySelector("#btn-serial-capture")?.addEventListener("click", () => void captureSerialScreen());
+    devtoolsBody.querySelector("#btn-serial-logs")?.addEventListener("click", () => {
+      if (serialLogPolling) {
+        stopSerialLogStream();
+        renderDevtools();
+      } else {
+        startSerialLogStream();
+      }
+    });
+    devtoolsBody.querySelector("#btn-serial-reboot")?.addEventListener("click", async () => {
+      try {
+        await serialClient.reboot();
+        showToast(t("serialReboot"), "warn");
+      } catch (err) {
+        showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+      }
+    });
+    const mpkInput = devtoolsBody.querySelector("#file-serial-mpk") as HTMLInputElement | null;
+    if (mpkInput) {
+      mpkInput.onchange = () => {
+        const f = mpkInput.files?.[0];
+        mpkInput.value = "";
+        if (f) void pushMpkToSerialDevice(f);
+      };
+    }
+    devtoolsBody.querySelectorAll<HTMLButtonElement>("[data-serial-start]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await serialClient.startApp(btn.dataset.serialStart!);
+          await refreshSerialDevice();
+        } catch (err) {
+          showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+        }
+      };
+    });
+    devtoolsBody.querySelectorAll<HTMLButtonElement>("[data-serial-stop]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await serialClient.stopApp(btn.dataset.serialStop!);
+          await refreshSerialDevice();
+        } catch (err) {
+          showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+        }
+      };
+    });
+    devtoolsBody.querySelectorAll<HTMLButtonElement>("[data-serial-uninstall]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await serialClient.uninstallApp(btn.dataset.serialUninstall!);
+          await refreshSerialDevice();
+        } catch (err) {
+          showToast(t("toastSerialError", { err: err instanceof Error ? err.message : String(err) }), "err");
+        }
+      };
+    });
+    return;
+  }
+
+  // Quotas & Diag tab
   const q = latestSnapshot?.quotas;
   const d = latestSnapshot?.lastAppDiagnostic;
-  devtoolsBody.innerHTML = `
+  devtoolsBody.innerHTML = q
+    ? `
     <div class="quota-grid">
-      <div class="quota-item"><strong>Linear Memory</strong><div>${q ? `${(q.linearMemoryBytes / 1024).toFixed(0)} / ${(q.linearMemoryMaxBytes / 1024).toFixed(0)} KiB` : "-"}</div></div>
-      <div class="quota-item"><strong>KV Storage</strong><div>${q ? `${q.kvUsedBytes} / ${q.kvMaxBytes} B (${q.kvKeyCount}/${q.kvMaxKeys} keys)` : "-"}</div></div>
-      <div class="quota-item"><strong>Textures</strong><div>${q ? `${q.textureCount} / ${q.textureMaxCount}` : "-"}</div></div>
-      <div class="quota-item"><strong>Watchdog Peak</strong><div>${q ? `${q.watchdogPeakMs} / ${q.watchdogLimitMs} ms` : "-"}</div></div>
+      ${renderQuotaBar(t("quotaLinearMem"), `${(q.linearMemoryBytes / 1024).toFixed(0)} / ${(q.linearMemoryMaxBytes / 1024).toFixed(0)} KiB`, q.linearMemoryBytes, q.linearMemoryMaxBytes)}
+      ${renderQuotaBar(t("quotaKvBytes"), `${q.kvUsedBytes} / ${q.kvMaxBytes} B`, q.kvUsedBytes, q.kvMaxBytes)}
+      ${renderQuotaBar(t("quotaKvKeys"), `${q.kvKeyCount} / ${q.kvMaxKeys}`, q.kvKeyCount, q.kvMaxKeys)}
+      ${renderQuotaBar(t("quotaTextures"), `${q.textureCount} / ${q.textureMaxCount}`, q.textureCount, q.textureMaxCount)}
+      ${renderQuotaBar(t("quotaWatchdog"), `${q.watchdogPeakMs} / ${q.watchdogLimitMs} ms`, q.watchdogPeakMs, q.watchdogLimitMs)}
     </div>
     ${d ? `<div class="card" style="margin-top:8px;border-color:var(--err);"><strong>Last AppDiagnostic (${d.phase} / ${d.code})</strong><div>${escapeHtml(d.detail)}</div></div>` : ""}
     ${latestGpio.length > 0 ? `<div style="margin-top:8px;">GPIO: ${latestGpio.map((x) => `P${x.lineNumber}=${x.value}`).join(" · ")}</div>` : ""}
-  `;
+  `
+    : `<div class="badge">${escapeHtml(t("quotaNoApp"))}</div>`;
 }
 
 function escapeHtml(s: string): string {
@@ -2256,7 +2853,7 @@ async function launchLoadedPackage(
   savedSuspendedGuestFrame = null;
   savedGuestFrameForStatus = null;
   suspended = false;
-  btnSuspend.textContent = "Suspend";
+  btnSuspend.textContent = t("suspend");
   btnSuspend.classList.remove("active");
   btnControl.classList.remove("active");
   setLauncherVisible(false);
@@ -2340,7 +2937,7 @@ function returnHome(): void {
   currentPkg = null;
   currentCatalogId = null;
   suspended = false;
-  btnSuspend.textContent = "Suspend";
+  btnSuspend.textContent = t("suspend");
   btnSuspend.classList.remove("active");
   btnControl.classList.remove("active");
   presenter.setPerfHud({ visible: false });
@@ -2421,6 +3018,7 @@ fileApp.onchange = async () => {
     });
     statusBadge.textContent = "install err";
     statusBadge.className = "badge err";
+    showToast(t("toastInstallErr", { name: f.name, err: err instanceof Error ? err.message : String(err) }), "err");
     scheduleDevtoolsRender();
   }
 };
@@ -2438,6 +3036,7 @@ fileFont.onchange = async () => {
 localeSelect.onchange = async () => {
   router.setLocale(localeSelect.value);
   sysui.setLocale(localeSelect.value);
+  applyHostI18n();
   persistSystemSettings(true);
   if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
 };
@@ -2454,21 +3053,21 @@ btnSuspend.onclick = () => {
     router.setPresenterPaused(false);
     router.sendCmd({ type: "resume" });
     suspended = false;
-    btnSuspend.textContent = "Suspend";
+    btnSuspend.textContent = t("suspend");
     btnSuspend.classList.remove("active");
     statusBadge.textContent = "running";
     statusBadge.className = "badge ok";
     return;
   }
   suspended = !suspended;
-  btnSuspend.textContent = suspended ? "Resume" : "Suspend";
+  btnSuspend.textContent = suspended ? t("resume") : t("suspend");
   btnSuspend.classList.toggle("active", suspended);
   router.sendCmd({ type: suspended ? "suspend" : "resume" });
 };
 
 btnReset.onclick = async () => {
   suspended = false;
-  btnSuspend.textContent = "Suspend";
+  btnSuspend.textContent = t("suspend");
   btnSuspend.classList.remove("active");
   savedSuspendedGuestFrame = null;
   savedGuestFrameForStatus = null;
@@ -2495,30 +3094,33 @@ btnScreenshot.onclick = async () => {
     appId: "",
     message: `Screenshot saved (${shot.width}x${shot.height}) SHA-256: ${shot.sha256}`,
   });
+  showToast(t("toastScreenshotSaved", { w: shot.width, h: shot.height }), "ok");
   if (!devtoolsCollapsed && activeTab === "console") renderDevtools();
 };
 
 btnRecord.onclick = async () => {
   if (!presenter.isRecording()) {
     presenter.startRecording();
-    btnRecord.textContent = "■ Stop Rec";
+    btnRecord.textContent = t("recordStop");
     btnRecord.classList.add("recording");
+    showToast(t("toastRecStarted"), "info");
   } else {
     const out = await presenter.stopRecording();
-    btnRecord.textContent = "Rec 60fps";
+    btnRecord.textContent = t("recordStart");
     btnRecord.classList.remove("recording");
     if (out) {
       const a = document.createElement("a");
       a.href = URL.createObjectURL(out.blob);
       a.download = `micropixel-${currentBoard.id}-${Date.now()}.${out.ext}`;
       a.click();
+      showToast(t("toastRecSaved", { ext: out.ext }), "ok");
     }
   }
 };
 
 btnMute.onclick = () => {
   mutedState = btnMute.classList.toggle("active");
-  btnMute.textContent = mutedState ? "Unmute" : "Mute";
+  btnMute.textContent = mutedState ? t("unmute") : t("mute");
   router.setVolume(volumePercent, mutedState);
   persistSystemSettings(true);
 };
@@ -2532,7 +3134,7 @@ btnPeripherals.onclick = () => {
 btnDevtoolsToggle.onclick = () => {
   devtoolsCollapsed = !devtoolsCollapsed;
   devtools.classList.toggle("collapsed", devtoolsCollapsed);
-  btnDevtoolsToggle.textContent = devtoolsCollapsed ? "▲ DevTools" : "▼ DevTools";
+  btnDevtoolsToggle.textContent = devtoolsCollapsed ? t("devtoolsOpen") : t("devtoolsClose");
   router.setTraceEnabled(!devtoolsCollapsed && activeTab === "trace");
   if (devtoolsCollapsed) {
     clearTimeout(devtoolsRenderTimer);
@@ -2576,6 +3178,16 @@ const keyMap: Record<string, number> = {
 };
 window.addEventListener("keydown", (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+  if (ev.key === "?" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    ev.preventDefault();
+    setHelpModalVisible(helpModal.classList.contains("hidden"));
+    return;
+  }
+  if (ev.key === "Escape" && !helpModal.classList.contains("hidden")) {
+    ev.preventDefault();
+    setHelpModalVisible(false);
+    return;
+  }
   if (!screenOn || rebooting) return;
   noteUserActivity();
   if (sysui.isActive() && sysui.isShowingUi() && (ev.key === "Escape" || ev.key === "Backspace")) {
@@ -2628,6 +3240,7 @@ stage.ondrop = async (ev) => {
     });
     statusBadge.textContent = "install err";
     statusBadge.className = "badge err";
+    showToast(t("toastInstallErr", { name: file.name, err: err instanceof Error ? err.message : String(err) }), "err");
     scheduleDevtoolsRender();
   }
 };
@@ -2648,6 +3261,7 @@ async function init(): Promise<void> {
   };
   installedUserApps = savedUserApps;
   applySystemSettingsToUi(initialSettings);
+  applyHostI18n(false);
   settingsLoaded = true;
 
   await renderBoardShell();

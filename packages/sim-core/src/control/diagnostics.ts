@@ -31,6 +31,7 @@ export interface GraphicsPerfSnapshot {
   lastFrameUs: number;
   lastDamageCount: number;
   mode: "scene" | "direct_surface" | "none";
+  workerBusyPercent?: number;
 }
 
 export interface HostSnapshot {

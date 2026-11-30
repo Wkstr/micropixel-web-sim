@@ -315,24 +315,25 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     // 2. Install a real .mpxsim package via Open App input -> persists to Extension Storage & launches
     await page.locator("#file-app").setInputFiles(SNAKE_MPXSIM_PATH);
     await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
-    await expect(page.locator("#storage-apps-badge")).toContainText("1 user");
+    await expect(page.locator("#storage-apps-badge")).toContainText("1 个用户应用");
     await expect(page.locator("#installed-apps-list")).toContainText("Juicy Snake");
 
     // Return to Hall cleanly before reloading
     await page.locator("#app-select").selectOption("");
     await expect(page.locator("#status-badge")).toHaveText("hall");
 
-    // 3. Reload browser and verify BOTH settings and installed user app survived via IndexedDB
+    // 3. Reload browser and verify BOTH settings (including Chinese outer UI) and installed user app survived via IndexedDB
     await page.reload();
     await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
     await expect(page.locator("#locale-select")).toHaveValue("zh-CN");
+    await expect(page.locator("#btn-home")).toHaveText("主页");
     await expect(page.locator("#rng-bright")).toHaveValue("42");
     await expect(page.locator("#val-bright")).toHaveText("42%");
     await expect(page.locator("#rng-vol")).toHaveValue("55");
     await expect(page.locator("#val-vol")).toHaveText("55%");
     await expect(page.locator("#pwr-wifi")).not.toBeChecked();
     await expect(page.locator("#pwr-autosleep-min")).toHaveValue("15");
-    await expect(page.locator("#storage-apps-badge")).toContainText("1 user");
+    await expect(page.locator("#storage-apps-badge")).toContainText("1 个用户应用");
     await expect(page.locator("#installed-apps-list")).toContainText("Juicy Snake");
 
     // 4. Launch persisted user app from IndexedDB after reload, suspend it via Home,
@@ -353,7 +354,7 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await tapLogical(page, 400, 1110);
     await page.waitForTimeout(300);
     await tapLogical(page, 400, 1110);
-    await expect(page.locator("#storage-apps-badge")).toContainText("0 user · 0 KiB");
+    await expect(page.locator("#storage-apps-badge")).toContainText("0 个用户应用 · 0 KiB");
     await expect(page.locator("#status-badge")).toHaveText("hall");
 
     // Return to Hall via Home button and test Hall card long-press uninstall on built-in card 0
@@ -368,22 +369,67 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await tapLogical(page, 400, 1110); // Uninstall in Actions sheet
     await page.waitForTimeout(300);
     await tapLogical(page, 400, 1110); // Confirm Uninstall
-    await expect(page.locator("#btn-restore-builtins")).toContainText("Restore Built-ins (1)");
+    await expect(page.locator("#btn-restore-builtins")).toContainText("恢复内置应用 (1)");
     await page.waitForTimeout(200);
 
     await page.reload();
     await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
-    await expect(page.locator("#storage-apps-badge")).toContainText("0 user · 0 KiB");
-    await expect(page.locator("#btn-restore-builtins")).toContainText("Restore Built-ins (1)");
+    await expect(page.locator("#storage-apps-badge")).toContainText("0 个用户应用 · 0 KiB");
+    await expect(page.locator("#btn-restore-builtins")).toContainText("恢复内置应用 (1)");
 
-    // 7. Reset Settings restores all defaults and built-in apps
+    // 7. Reset Settings restores all defaults, English outer UI, and built-in apps
     await page.locator("#btn-reset-settings").click();
     await expect(page.locator("#locale-select")).toHaveValue("en");
+    await expect(page.locator("#btn-home")).toHaveText("Home");
     await expect(page.locator("#rng-bright")).toHaveValue("85");
     await expect(page.locator("#rng-vol")).toHaveValue("80");
     await expect(page.locator("#pwr-wifi")).toBeChecked();
     await expect(page.locator("#pwr-autosleep-min")).toHaveValue("5");
     await expect(page.locator("#btn-restore-builtins")).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Bilingual outer UI, Help (?) modal, Toast feedback, enhanced DevTools, and USB Device tab", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/?app=blocks");
+    await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
+
+    // 1. Bilingual outer UI follows locale switch
+    await expect(page.locator("#btn-home")).toHaveText("Home");
+    await page.locator("#locale-select").selectOption("zh-CN");
+    await expect(page.locator("#btn-home")).toHaveText("主页");
+    await expect(page.locator("#btn-peripherals")).toHaveText("外设面板");
+
+    // 2. Help (?) modal opens via button and closes via Escape
+    await page.locator("#btn-help").click();
+    await expect(page.locator("#help-modal")).toBeVisible();
+    await expect(page.locator("#help-modal-title")).toContainText("快捷键与设备手势指南");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#help-modal")).toBeHidden();
+
+    // 3. Screenshot triggers live Toast notification
+    await page.locator("#btn-screenshot").click();
+    await expect(page.locator("#toast-container .toast")).toBeVisible();
+    await expect(page.locator("#toast-container .toast")).toContainText("截图已保存");
+
+    // 4. Enhanced DevTools: Console search, Graphics sparklines + CPU note, Quotas bars, USB Device tab
+    await page.locator("#btn-devtools-toggle").click();
+    await expect(page.locator("#log-search")).toBeVisible();
+    await page.locator("#log-search").fill("Screenshot");
+    await expect(page.locator("#devtools-body .log-line").first()).toContainText("Screenshot");
+
+    await page.locator('#devtools .tab[data-tab="graphics"]').click();
+    await expect(page.locator(".sparkline-svg")).toHaveCount(2);
+    await expect(page.locator(".perf-note")).toContainText("ESP32-P4");
+
+    await page.locator('#devtools .tab[data-tab="quotas"]').click();
+    await expect(page.locator(".quota-track")).toHaveCount(5);
+
+    await page.locator('#devtools .tab[data-tab="serial"]').click();
+    await expect(page.locator("#devtools-body")).toContainText("USB");
 
     expect(pageErrors).toEqual([]);
   });

@@ -194,6 +194,9 @@ export class MicroPixelHost {
   private fpsWindowFrames = 0;
   private fpsWindowStartUs = 0n;
   private measuredFps = 0;
+  private workerBusyPercent = 0;
+  private dutyWindowStartUs = 0n;
+  private dutyWindowIdleUs = 0n;
   private watchdogPeakMs = 0;
   private lastCheckpointUs = 0n;
 
@@ -324,6 +327,25 @@ export class MicroPixelHost {
     }
   }
 
+  private recordWaitIdle(idleUs: bigint, nowUs: bigint): void {
+    if (this.dutyWindowStartUs === 0n) {
+      this.dutyWindowStartUs = nowUs;
+      this.dutyWindowIdleUs = 0n;
+      return;
+    }
+    if (idleUs > 0n) {
+      this.dutyWindowIdleUs += idleUs;
+    }
+    const elapsed = nowUs - this.dutyWindowStartUs;
+    if (elapsed >= 500_000n) {
+      const clampedIdle = this.dutyWindowIdleUs > elapsed ? elapsed : this.dutyWindowIdleUs;
+      const busy = Math.round((1 - Number(clampedIdle) / Number(elapsed)) * 100);
+      this.workerBusyPercent = Math.max(0, Math.min(100, busy));
+      this.dutyWindowStartUs = nowUs;
+      this.dutyWindowIdleUs = 0n;
+    }
+  }
+
   private recordCheckpoint(): void {
     this.waitChannel.checkpoint();
     const now = this.clock.nowUs();
@@ -367,6 +389,7 @@ export class MicroPixelHost {
         lastFrameUs: this.lastFrameUs,
         lastDamageCount: this.lastDamageCount,
         mode: this.graphicsMode,
+        workerBusyPercent: this.workerBusyPercent,
       },
     };
   }
@@ -588,7 +611,10 @@ export class MicroPixelHost {
         if (nextTimerUs !== null && nextTimerUs < waitUs) {
           waitUs = nextTimerUs;
         }
+        const waitStart = this.clock.nowUs();
         this.waitChannel.wait(waitUs);
+        const waitEnd = this.clock.nowUs();
+        this.recordWaitIdle(waitEnd - waitStart, waitEnd);
       }
     };
 
@@ -625,7 +651,10 @@ export class MicroPixelHost {
         if (nextTimerUs !== null && nextTimerUs < waitUs) {
           waitUs = nextTimerUs;
         }
+        const waitStart = this.clock.nowUs();
         await this.waitChannel.wait(waitUs);
+        const waitEnd = this.clock.nowUs();
+        this.recordWaitIdle(waitEnd - waitStart, waitEnd);
       }
     };
 
