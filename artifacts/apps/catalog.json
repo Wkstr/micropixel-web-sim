@@ -7,7 +7,8 @@
       "title": "Juicy Blocks",
       "version": "0.1.2",
       "packageUrl": "./artifacts/apps/blocks.mpxsim",
-      "sizeBytes": 703086
+      "sizeBytes": 703086,
+      "coverUrl": "./artifacts/apps/covers/blocks.png"
     },
     {
       "id": "chinese-demo",
@@ -31,7 +32,8 @@
       "title": "Gravity Balls",
       "version": "0.1.2",
       "packageUrl": "./artifacts/apps/gravity-balls.mpxsim",
-      "sizeBytes": 475431
+      "sizeBytes": 475431,
+      "coverUrl": "./artifacts/apps/covers/gravity-balls.jpg"
     },
     {
       "id": "jump-jump",
@@ -39,7 +41,8 @@
       "title": "Jump Jump",
       "version": "0.1.10",
       "packageUrl": "./artifacts/apps/jump-jump.mpxsim",
-      "sizeBytes": 578015
+      "sizeBytes": 578015,
+      "coverUrl": "./artifacts/apps/covers/jump-jump.jpg"
     },
     {
       "id": "maze-evil",
@@ -47,7 +50,8 @@
       "title": "Maze Evil",
       "version": "0.1.5",
       "packageUrl": "./artifacts/apps/maze-evil.mpxsim",
-      "sizeBytes": 852122
+      "sizeBytes": 852122,
+      "coverUrl": "./artifacts/apps/covers/maze-evil.png"
     },
     {
       "id": "polygon-benchmark",
@@ -63,7 +67,8 @@
       "title": "SDK Demo",
       "version": "0.1.1",
       "packageUrl": "./artifacts/apps/sdk-demo.mpxsim",
-      "sizeBytes": 1333864
+      "sizeBytes": 1333864,
+      "coverUrl": "./artifacts/apps/covers/sdk-demo.png"
     },
     {
       "id": "snake",
@@ -71,7 +76,8 @@
       "title": "Juicy Snake",
       "version": "0.1.1",
       "packageUrl": "./artifacts/apps/snake.mpxsim",
-      "sizeBytes": 998110
+      "sizeBytes": 998110,
+      "coverUrl": "./artifacts/apps/covers/snake.png"
     },
     {
       "id": "tilt",
@@ -79,7 +85,8 @@
       "title": "Juicy Tilt",
       "version": "0.1.1",
       "packageUrl": "./artifacts/apps/tilt.mpxsim",
-      "sizeBytes": 1103973
+      "sizeBytes": 1103973,
+      "coverUrl": "./artifacts/apps/covers/tilt.png"
     },
     {
       "id": "tomb-explorer",
@@ -87,7 +94,8 @@
       "title": "Tomb Explorer",
       "version": "0.1.0",
       "packageUrl": "./artifacts/apps/tomb-explorer.mpxsim",
-      "sizeBytes": 620656
+      "sizeBytes": 620656,
+      "coverUrl": "./artifacts/apps/covers/tomb-explorer.png"
     }
   ]
 }

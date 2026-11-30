@@ -36,6 +36,7 @@ export interface LoadedAppPackage {
   wasmBytes: Uint8Array;
   assets: Map<number, AppAssetEntry>;
   sourceLabel: string;
+  launchAsset?: string;
 }
 
 /** Exact FNV-1a 32-bit hash matching tools/build_app_bundle.py:fnv1a32. */
@@ -103,6 +104,7 @@ interface MpxSimManifest {
   version?: string;
   title?: string | { default?: string; values?: Record<string, string> };
   pinned_memory?: boolean;
+  launch_asset?: string;
   wasm?: string;
   assets?: Array<{
     id?: number;
@@ -162,7 +164,75 @@ export function loadMpxSimArchive(zipBytes: Uint8Array, fileName = "app.mpxsim")
     wasmBytes: wasmEntry,
     assets,
     sourceLabel: fileName,
+    launchAsset: manifest.launch_asset,
   };
+}
+
+function isCoverImageFormat(format: AssetFormat): boolean {
+  return format === "png" || format === "jpeg";
+}
+
+/** Finds the built-in launch/cover PNG or JPEG asset inside a parsed LoadedAppPackage. */
+export function findPackageCoverAsset(pkg: LoadedAppPackage): AppAssetEntry | null {
+  const preferredName = pkg.launchAsset || "launch";
+  const byId = pkg.assets.get(fnv1a32(preferredName));
+  if (byId && isCoverImageFormat(byId.format) && byId.bytes.byteLength > 0) {
+    return byId;
+  }
+  for (const entry of pkg.assets.values()) {
+    if (entry.name === preferredName && isCoverImageFormat(entry.format) && entry.bytes.byteLength > 0) {
+      return entry;
+    }
+  }
+  for (const entry of pkg.assets.values()) {
+    const lower = entry.name.toLowerCase();
+    if ((lower.includes("launch") || lower.includes("cover")) && isCoverImageFormat(entry.format) && entry.bytes.byteLength > 0) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+/** Directly extracts the launch/cover PNG or JPEG asset from raw .mpxsim ZIP bytes without decoding WASM. */
+export function extractMpxSimCover(zipBytes: Uint8Array): AppAssetEntry | null {
+  if (
+    zipBytes.byteLength < 4 ||
+    zipBytes.byteLength > MAX_SIM_PACKAGE_BYTES ||
+    zipBytes[0] !== 0x50 ||
+    zipBytes[1] !== 0x4b ||
+    zipBytes[2] !== 0x03 ||
+    zipBytes[3] !== 0x04
+  ) {
+    return null;
+  }
+  try {
+    const entries = unzipSync(zipBytes);
+    const manifestEntry = entries["manifest.json"] ?? entries["app.json"];
+    if (!manifestEntry) return null;
+    const manifest = JSON.parse(new TextDecoder().decode(manifestEntry)) as MpxSimManifest;
+    const assets = manifest.assets ?? [];
+    const preferredName = manifest.launch_asset || "launch";
+    const pick =
+      assets.find((item) => item.name === preferredName && isCoverImageFormat(normalizeAssetFormat(item.format))) ??
+      assets.find((item) => {
+        const lower = item.name.toLowerCase();
+        return (lower.includes("launch") || lower.includes("cover")) && isCoverImageFormat(normalizeAssetFormat(item.format));
+      });
+    if (!pick) return null;
+    const cleanPath = pick.path.replace(/^\/+/, "");
+    const raw = entries[cleanPath] ?? entries[`assets/${cleanPath}`];
+    if (!raw || raw.byteLength === 0) return null;
+    return {
+      id: pick.id !== undefined ? pick.id >>> 0 : fnv1a32(pick.name),
+      name: pick.name,
+      format: normalizeAssetFormat(pick.format),
+      bytes: raw,
+      width: pick.width,
+      height: pick.height,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function loadAppBuffer(bytes: Uint8Array, fileName: string): LoadedAppPackage {

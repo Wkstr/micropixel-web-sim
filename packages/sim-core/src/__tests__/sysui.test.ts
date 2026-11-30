@@ -10,6 +10,9 @@ import {
   SysUiHostEventType,
   SysUiWasmBridge,
   TouchPhase,
+  extractMpxSimCover,
+  findPackageCoverAsset,
+  loadMpxSimArchive,
 } from "../index.js";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -169,5 +172,24 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     const stopEv = sysui.drainHostEvents().find((e) => e.type === SysUiHostEventType.STOP_APP);
     expect(stopEv).toBeDefined();
     expect(stopEv?.arg0).toBe(0);
+  });
+
+  it("extracts built-in PNG/JPEG launch covers from .mpxsim archives", () => {
+    const appsDir = path.resolve(THIS_DIR, "../../../../artifacts/apps");
+    const blocksBytes = new Uint8Array(fs.readFileSync(path.join(appsDir, "blocks.mpxsim")));
+    const blocksCover = extractMpxSimCover(blocksBytes);
+    expect(blocksCover).not.toBeNull();
+    expect(blocksCover?.format).toBe("png");
+    expect(blocksCover?.bytes.subarray(0, 4)).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+
+    const gravityBytes = new Uint8Array(fs.readFileSync(path.join(appsDir, "gravity-balls.mpxsim")));
+    const gravityPkg = loadMpxSimArchive(gravityBytes, "gravity-balls.mpxsim");
+    const gravityCover = findPackageCoverAsset(gravityPkg);
+    expect(gravityCover).not.toBeNull();
+    expect(gravityCover?.format).toBe("jpeg");
+    expect(gravityCover?.bytes.subarray(0, 2)).toEqual(new Uint8Array([0xff, 0xd8]));
+
+    const noCoverBytes = new Uint8Array(fs.readFileSync(path.join(appsDir, "chinese-demo.mpxsim")));
+    expect(extractMpxSimCover(noCoverBytes)).toBeNull();
   });
 });

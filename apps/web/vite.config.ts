@@ -35,7 +35,21 @@ function micropixelArtifactsPlugin(): Plugin {
               ? "application/json"
               : rel.endsWith(".wasm")
                 ? "application/wasm"
-                : "application/octet-stream";
+                : rel.endsWith(".png")
+                  ? "image/png"
+                  : rel.endsWith(".jpg") || rel.endsWith(".jpeg")
+                    ? "image/jpeg"
+                    : rel.endsWith(".webp")
+                      ? "image/webp"
+                      : "application/octet-stream";
+            if (sendFile(res, candidate, ct)) return;
+          }
+        }
+        if (url.startsWith("/artifacts/fonts/")) {
+          const rel = url.slice("/artifacts/fonts/".length);
+          const candidate = path.resolve(artifactsDir, "fonts", rel);
+          if (candidate.startsWith(path.join(artifactsDir, "fonts"))) {
+            const ct = rel.endsWith(".ttf") ? "font/ttf" : "application/octet-stream";
             if (sendFile(res, candidate, ct)) return;
           }
         }
@@ -56,6 +70,10 @@ function micropixelArtifactsPlugin(): Plugin {
       const appsSrc = path.join(artifactsDir, "apps");
       if (fs.existsSync(appsSrc)) {
         fs.cpSync(appsSrc, path.join(distArtifacts, "apps"), { recursive: true });
+      }
+      const fontsSrc = path.join(artifactsDir, "fonts");
+      if (fs.existsSync(fontsSrc)) {
+        fs.cpSync(fontsSrc, path.join(distArtifacts, "fonts"), { recursive: true });
       }
     },
   };

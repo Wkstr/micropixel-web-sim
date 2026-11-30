@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -13,10 +14,16 @@ import sys
 import zipfile
 from pathlib import Path
 
+try:
+    from PIL import Image  # type: ignore[import-not-found]
+except ImportError:
+    Image = None  # type: ignore[assignment]
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MICROPIXEL_ROOT = Path(os.environ.get("MICROPIXEL_ROOT", str(REPO_ROOT.parent / "micropixel"))).expanduser()
 ARTIFACTS_ROOT = REPO_ROOT / "artifacts"
 BUILD_TMP_DIR = REPO_ROOT / "build"
+HALL_COVER_SIZE = 200
 
 
 def find_wasi_clangxx() -> Path:
@@ -58,10 +65,90 @@ def build_wasm_for_project(project_dir: Path, out_dir: Path, mp_root: Path, forc
     return wasm_path
 
 
-def package_mpxsim(project_dir: Path, wasm_path: Path, dest_zip: Path) -> dict:
+def _export_cover_thumbnail(raw_bytes: bytes, fmt: str, dest_stem: Path) -> Path | None:
+    """Export a 200x200 center-cropped cover thumbnail (preserving PNG alpha) for fast Hall loading."""
+    fmt_lower = fmt.lower()
+    if fmt_lower not in ("png", "jpeg", "jpg"):
+        return None
+    dest_stem.parent.mkdir(parents=True, exist_ok=True)
+    if Image is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                w, h = im.size
+                if w > 0 and h > 0:
+                    side = min(w, h)
+                    left = (w - side) // 2
+                    top = (h - side) // 2
+                    cropped = im.crop((left, top, left + side, top + side))
+                    resample = getattr(Image, "Resampling", Image).LANCZOS
+                    resized = cropped.resize((HALL_COVER_SIZE, HALL_COVER_SIZE), resample)
+                    has_alpha = resized.mode in ("RGBA", "LA") or (
+                        resized.mode == "P" and "transparency" in resized.info
+                    )
+                    if fmt_lower == "png" or has_alpha:
+                        out_path = dest_stem.with_suffix(".png")
+                        if has_alpha:
+                            resized.convert("RGBA").save(out_path, format="PNG", optimize=True)
+                        else:
+                            resized.convert("RGB").save(out_path, format="PNG", optimize=True)
+                        return out_path
+                    out_path = dest_stem.with_suffix(".jpg")
+                    resized.convert("RGB").save(out_path, format="JPEG", quality=88, optimize=True)
+                    return out_path
+        except Exception:
+            pass
+    ext = ".jpg" if fmt_lower in ("jpeg", "jpg") else ".png"
+    out_path = dest_stem.with_suffix(ext)
+    out_path.write_bytes(raw_bytes)
+    return out_path
+
+
+def extract_cover_from_mpxsim(mpxsim_path: Path, covers_dir: Path) -> Path | None:
+    """Extract the launch/cover PNG or JPEG from an existing .mpxsim archive into covers_dir."""
+    with zipfile.ZipFile(mpxsim_path, "r") as zf:
+        if "manifest.json" not in zf.namelist():
+            return None
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assets = manifest.get("assets", [])
+        launch_name = manifest.get("launch_asset") or "launch"
+        chosen = None
+        for item in assets:
+            if item.get("name") == launch_name and str(item.get("format", "")).lower() in ("png", "jpeg", "jpg"):
+                chosen = item
+                break
+        if chosen is None:
+            for item in assets:
+                name_l = str(item.get("name", "")).lower()
+                if ("launch" in name_l or "cover" in name_l) and str(item.get("format", "")).lower() in (
+                    "png",
+                    "jpeg",
+                    "jpg",
+                ):
+                    chosen = item
+                    break
+        if chosen is None:
+            return None
+        asset_path = chosen["path"]
+        if asset_path not in zf.namelist():
+            return None
+        return _export_cover_thumbnail(
+            zf.read(asset_path),
+            str(chosen.get("format", "png")),
+            covers_dir / mpxsim_path.stem,
+        )
+
+
+def package_mpxsim(
+    project_dir: Path,
+    wasm_path: Path,
+    dest_zip: Path,
+    covers_dir: Path | None = None,
+) -> dict:
     app_json = json.loads((project_dir / "app.json").read_text(encoding="utf-8"))
     assets_meta: list[dict] = []
     files_to_pack: list[tuple[str, bytes]] = []
+    launch_asset_name = app_json.get("launch_asset")
+    cover_bytes: tuple[bytes, str] | None = None
 
     manifest_rel = app_json.get("asset_manifest")
     if manifest_rel:
@@ -76,18 +163,22 @@ def package_mpxsim(project_dir: Path, wasm_path: Path, dest_zip: Path) -> dict:
                     continue
                 zip_rel = f"assets/{rel_path}"
                 data = full_path.read_bytes()
+                fmt = item.get("format", "png")
                 files_to_pack.append((zip_rel, data))
                 assets_meta.append(
                     {
                         "id": fnv1a32(item["name"]),
                         "name": item["name"],
-                        "format": item.get("format", "png"),
+                        "format": fmt,
                         "path": zip_rel,
                     }
                 )
+                target_name = launch_asset_name or "launch"
+                if item["name"] == target_name and str(fmt).lower() in ("png", "jpeg", "jpg"):
+                    cover_bytes = (data, str(fmt))
 
     wasm_bytes = wasm_path.read_bytes()
-    sim_manifest = {
+    sim_manifest: dict = {
         "schema_version": 1,
         "app_id": app_json.get("app_id", f"micropixel.{project_dir.name}"),
         "version": app_json.get("version", "0.1.0"),
@@ -97,6 +188,8 @@ def package_mpxsim(project_dir: Path, wasm_path: Path, dest_zip: Path) -> dict:
         "wasm_sha256": hashlib.sha256(wasm_bytes).hexdigest(),
         "assets": assets_meta,
     }
+    if launch_asset_name:
+        sim_manifest["launch_asset"] = launch_asset_name
 
     dest_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -112,7 +205,7 @@ def package_mpxsim(project_dir: Path, wasm_path: Path, dest_zip: Path) -> dict:
     else:
         title = str(title_raw)
 
-    return {
+    entry: dict = {
         "id": project_dir.name,
         "appId": sim_manifest["app_id"],
         "title": title,
@@ -120,6 +213,11 @@ def package_mpxsim(project_dir: Path, wasm_path: Path, dest_zip: Path) -> dict:
         "packageUrl": f"./artifacts/apps/{project_dir.name}.mpxsim",
         "sizeBytes": dest_zip.stat().st_size,
     }
+    if covers_dir is not None and cover_bytes is not None:
+        exported = _export_cover_thumbnail(cover_bytes[0], cover_bytes[1], covers_dir / project_dir.name)
+        if exported is not None:
+            entry["coverUrl"] = f"./artifacts/apps/covers/{exported.name}"
+    return entry
 
 
 def build_conformance_tests(out_dir: Path, mp_root: Path, force: bool = False) -> list[Path]:
@@ -162,8 +260,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--app", type=Path, help="Build a single app directory into .mpxsim")
     parser.add_argument("--output", type=Path, help="Output path for single --app .mpxsim")
     parser.add_argument("--conformance", action="store_true", help="Build all 23 guest/tests/conformance/*.cpp")
+    parser.add_argument(
+        "--extract-covers",
+        action="store_true",
+        help="Extract 200x200 cover thumbnails from existing artifacts/apps/*.mpxsim and update catalog.json",
+    )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.extract_covers:
+        apps_out = ARTIFACTS_ROOT / "apps"
+        covers_dir = apps_out / "covers"
+        catalog_path = apps_out / "catalog.json"
+        catalog_data = json.loads(catalog_path.read_text(encoding="utf-8"))
+        extracted = 0
+        for item in catalog_data.get("apps", []):
+            mpxsim = apps_out / f"{item['id']}.mpxsim"
+            if not mpxsim.is_file():
+                continue
+            cover_path = extract_cover_from_mpxsim(mpxsim, covers_dir)
+            if cover_path is not None:
+                item["coverUrl"] = f"./artifacts/apps/covers/{cover_path.name}"
+                extracted += 1
+            else:
+                item.pop("coverUrl", None)
+        catalog_path.write_text(json.dumps(catalog_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Extracted {extracted} covers under {covers_dir} and updated {catalog_path}")
+        return 0
 
     mp_root = args.micropixel_root.expanduser().resolve()
     if not (mp_root / "tools" / "micropixel").is_file():
@@ -189,12 +312,13 @@ def main(argv: list[str] | None = None) -> int:
 
     guest_apps_dir = mp_root / "guest" / "apps"
     apps_out = ARTIFACTS_ROOT / "apps"
+    covers_dir = apps_out / "covers"
     catalog: list[dict] = []
     for app_dir in sorted(p for p in guest_apps_dir.iterdir() if p.is_dir() and (p / "app.json").is_file()):
         obj_dir = BUILD_TMP_DIR / "app-obj" / app_dir.name
         wasm = build_wasm_for_project(app_dir, obj_dir, mp_root=mp_root, force=args.force)
         dest = apps_out / f"{app_dir.name}.mpxsim"
-        catalog.append(package_mpxsim(app_dir, wasm, dest))
+        catalog.append(package_mpxsim(app_dir, wasm, dest, covers_dir=covers_dir))
         print(f"Packaged {app_dir.name} -> {dest} ({dest.stat().st_size} bytes)")
 
     catalog_path = apps_out / "catalog.json"

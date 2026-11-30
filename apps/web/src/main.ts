@@ -60,6 +60,7 @@ interface BuiltinAppCatalogItem {
   title: string;
   version?: string;
   packageUrl: string;
+  coverUrl?: string;
   sizeBytes?: number;
 }
 
@@ -472,6 +473,7 @@ function buildSysUiCatalogApps(): SysUiCatalogApp[] {
       version: item.version ?? "0.1.0",
       sizeKib: Math.max(1, Math.round((item.sizeBytes ?? 256 * 1024) / 1024)),
       packageUrl: item.packageUrl,
+      coverUrl: item.coverUrl,
       icon: meta.icon,
       tag: meta.tag,
       accent: meta.accent,
@@ -1506,6 +1508,9 @@ async function loadAndRunUrl(
   btnControl.classList.remove("active");
   setLauncherVisible(false);
   if (sysui.isActive()) {
+    if (runningCatalogIndex >= 0) {
+      void sysui.applyCoverFromPackage(runningCatalogIndex, currentPkg);
+    }
     sysui.setRunningApp(runningCatalogIndex);
     sysui.enterForeground();
   }

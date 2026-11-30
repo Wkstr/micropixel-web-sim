@@ -37,6 +37,12 @@ class PrebuiltArtifactsTest(unittest.TestCase):
             self.assertTrue(item["packageUrl"].startswith("./artifacts/apps/"))
             pkg_file = REPO_ROOT / item["packageUrl"].removeprefix("./")
             self.assertTrue(pkg_file.is_file(), f"Missing packaged app: {pkg_file}")
+            if "coverUrl" in item:
+                self.assertTrue(item["coverUrl"].startswith("./artifacts/apps/covers/"))
+                cover_file = REPO_ROOT / item["coverUrl"].removeprefix("./")
+                self.assertTrue(cover_file.is_file(), f"Missing exported cover: {cover_file}")
+        covered = [item for item in catalog["apps"] if "coverUrl" in item]
+        self.assertGreaterEqual(len(covered), 8)
 
     def test_board_profiles_flagship_default(self) -> None:
         data = json.loads(
@@ -78,8 +84,11 @@ class MpxsimPackagingTest(unittest.TestCase):
             fake_wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
             dest = Path(tmp) / "demo.mpxsim"
 
-            info = build_builtin_apps.package_mpxsim(proj, fake_wasm, dest)
+            covers_dir = Path(tmp) / "covers"
+            info = build_builtin_apps.package_mpxsim(proj, fake_wasm, dest, covers_dir=covers_dir)
             self.assertEqual(info["appId"], "local.demo")
+            self.assertEqual(info["coverUrl"], "./artifacts/apps/covers/demo.png")
+            self.assertTrue((covers_dir / "demo.png").is_file())
             self.assertTrue(dest.is_file())
             with zipfile.ZipFile(dest, "r") as zf:
                 names = set(zf.namelist())

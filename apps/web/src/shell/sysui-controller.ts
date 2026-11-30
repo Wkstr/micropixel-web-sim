@@ -9,12 +9,15 @@ import {
   SysUiActivePage,
   SysUiHostEventType,
   SysUiWasmBridge,
+  findPackageCoverAsset,
+  type LoadedAppPackage,
   type SysUiAppEntry,
 } from "@micropixel/sim-core";
 import type { CanvasPresenter } from "./canvas-presenter.js";
 
 export interface SysUiCatalogApp extends SysUiAppEntry {
   packageUrl: string;
+  coverUrl?: string;
   icon: string;
   tag: string;
   accent: string;
@@ -33,6 +36,56 @@ export interface SysUiCallbacks {
 }
 
 const COVER_SIZE = 200;
+
+// Matches upstream host_ui_theme.hpp card surface colors for PureBlack (0), DeepBlue (1), SoftIvory (2).
+const THEME_CARD_SURFACE = ["#111214", "#111f32", "#ffffff"] as const;
+
+async function decodeImageBlob(blob: Blob): Promise<ImageBitmap | HTMLImageElement | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      // Fall through to HTMLImageElement
+    }
+  }
+  return await new Promise<HTMLImageElement | null>((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+/** Center-crops and scales a real PNG/JPEG app cover onto a 200×200 theme-matched surface. */
+function renderDecodedCoverRgba(source: ImageBitmap | HTMLImageElement, themeMode: number): Uint8Array {
+  const canvas = document.createElement("canvas");
+  canvas.width = COVER_SIZE;
+  canvas.height = COVER_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return new Uint8Array(COVER_SIZE * COVER_SIZE * 4);
+
+  ctx.fillStyle = THEME_CARD_SURFACE[themeMode] ?? THEME_CARD_SURFACE[0];
+  ctx.fillRect(0, 0, COVER_SIZE, COVER_SIZE);
+
+  const srcW = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+  const srcH = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+  if (srcW > 0 && srcH > 0) {
+    const side = Math.min(srcW, srcH);
+    const sx = (srcW - side) / 2;
+    const sy = (srcH - side) / 2;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, sx, sy, side, side, 0, 0, COVER_SIZE, COVER_SIZE);
+  }
+  return new Uint8Array(ctx.getImageData(0, 0, COVER_SIZE, COVER_SIZE).data);
+}
 
 /** Renders a crisp 200×200 cover badge for a built-in app card in the D1001 LVGL App Hall. */
 function renderDefaultCoverRgba(app: SysUiCatalogApp): Uint8Array {
@@ -92,6 +145,10 @@ export class SysUiController {
   private readonly callbacks: SysUiCallbacks;
   private apps: SysUiCatalogApp[] = [];
   private defaultCovers = new Map<number, Uint8Array>();
+  private decodedCovers = new Map<number, ImageBitmap | HTMLImageElement>();
+  private snapshotAppIndex = -1;
+  private coverLoadGen = 0;
+  private themeMode = 0;
   private nextCoverCacheKey = 100;
   private rafId = 0;
   private clockTimer = 0;
@@ -148,9 +205,89 @@ export class SysUiController {
     }
   }
 
+  private clearDecodedCovers(): void {
+    for (const src of this.decodedCovers.values()) {
+      if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+        src.close();
+      }
+    }
+    this.decodedCovers.clear();
+  }
+
+  private applyDecodedCover(appIndex: number, source: ImageBitmap | HTMLImageElement): void {
+    if (!this.bridge || appIndex < 0 || appIndex >= this.apps.length) return;
+    const prev = this.decodedCovers.get(appIndex);
+    if (prev && prev !== source && typeof ImageBitmap !== "undefined" && prev instanceof ImageBitmap) {
+      prev.close();
+    }
+    this.decodedCovers.set(appIndex, source);
+    const rgba = renderDecodedCoverRgba(source, this.themeMode);
+    this.defaultCovers.set(appIndex, rgba);
+    if (appIndex !== this.snapshotAppIndex) {
+      this.bridge.setAppCoverFromRgba(appIndex, rgba, COVER_SIZE, COVER_SIZE, this.nextCoverCacheKey++);
+      if (this.active && this.isShowingUi()) {
+        this.stepAndPresent(false);
+      }
+    }
+  }
+
+  private recompositeCoversForTheme(): void {
+    if (!this.bridge || this.decodedCovers.size === 0) return;
+    for (const [appIndex, source] of this.decodedCovers.entries()) {
+      const rgba = renderDecodedCoverRgba(source, this.themeMode);
+      this.defaultCovers.set(appIndex, rgba);
+      if (appIndex !== this.snapshotAppIndex) {
+        this.bridge.setAppCoverFromRgba(appIndex, rgba, COVER_SIZE, COVER_SIZE, this.nextCoverCacheKey++);
+      }
+    }
+  }
+
+  private async loadRealCovers(apps: SysUiCatalogApp[], gen: number): Promise<void> {
+    await Promise.allSettled(
+      apps.map(async (app, idx) => {
+        if (!app.coverUrl) return;
+        const resp = await fetch(app.coverUrl);
+        if (!resp.ok || gen !== this.coverLoadGen || !this.bridge) return;
+        const blob = await resp.blob();
+        const decoded = await decodeImageBlob(blob);
+        if (!decoded) return;
+        if (gen !== this.coverLoadGen || !this.bridge) {
+          if (typeof ImageBitmap !== "undefined" && decoded instanceof ImageBitmap) {
+            decoded.close();
+          }
+          return;
+        }
+        this.applyDecodedCover(idx, decoded);
+      }),
+    );
+  }
+
+  async applyCoverFromPackage(appIndex: number, pkg: LoadedAppPackage): Promise<boolean> {
+    if (!this.bridge || appIndex < 0 || appIndex >= this.apps.length) return false;
+    if (this.decodedCovers.has(appIndex)) return true;
+    const asset = findPackageCoverAsset(pkg);
+    if (!asset) return false;
+    const mime = asset.format === "jpeg" ? "image/jpeg" : "image/png";
+    const blob = new Blob([asset.bytes as BlobPart], { type: mime });
+    const gen = this.coverLoadGen;
+    const decoded = await decodeImageBlob(blob);
+    if (!decoded) return false;
+    if (gen !== this.coverLoadGen || !this.bridge) {
+      if (typeof ImageBitmap !== "undefined" && decoded instanceof ImageBitmap) {
+        decoded.close();
+      }
+      return false;
+    }
+    this.applyDecodedCover(appIndex, decoded);
+    return true;
+  }
+
   setApps(apps: SysUiCatalogApp[]): void {
     this.apps = apps;
     this.defaultCovers.clear();
+    this.clearDecodedCovers();
+    this.snapshotAppIndex = -1;
+    const gen = ++this.coverLoadGen;
     if (!this.bridge) return;
     this.bridge.setApps(apps);
     for (let i = 0; i < apps.length; i++) {
@@ -162,9 +299,13 @@ export class SysUiController {
     if (this.active && this.isShowingUi()) {
       this.stepAndPresent(true);
     }
+    void this.loadRealCovers(apps, gen);
   }
 
   restoreDefaultCover(appIndex: number): void {
+    if (this.snapshotAppIndex === appIndex) {
+      this.snapshotAppIndex = -1;
+    }
     if (!this.bridge) return;
     const rgba = this.defaultCovers.get(appIndex);
     if (rgba) {
@@ -174,6 +315,7 @@ export class SysUiController {
 
   setAppSnapshotCover(appIndex: number, rgba: Uint8Array, size = COVER_SIZE): void {
     if (!this.bridge || appIndex < 0 || appIndex >= this.apps.length) return;
+    this.snapshotAppIndex = appIndex;
     this.bridge.setAppCoverFromRgba(appIndex, rgba, size, size, this.nextCoverCacheKey++);
   }
 
@@ -230,6 +372,7 @@ export class SysUiController {
 
   deactivate(): void {
     this.active = false;
+    this.coverLoadGen++;
     cancelAnimationFrame(this.rafId);
     this.rafId = 0;
     clearInterval(this.clockTimer);
@@ -346,6 +489,10 @@ export class SysUiController {
           case SysUiHostEventType.SET_VOLUME:
             this.volumePercent = ev.arg0;
             this.callbacks.onSetVolume(ev.arg0);
+            break;
+          case SysUiHostEventType.SET_THEME:
+            this.themeMode = ev.arg0;
+            this.recompositeCoversForTheme();
             break;
           case SysUiHostEventType.SET_LOCALE: {
             const tag = SYSUI_LOCALES[ev.arg0] ?? "en";
