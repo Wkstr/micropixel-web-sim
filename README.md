@@ -1,13 +1,63 @@
 # MicroPixel Web Simulator
 
-Pure-browser & headless Node.js simulator for [MicroPixel](https://github.com/78/micropixel) Guest WebAssembly apps (ABI 2.0).
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-- **Native Guest Wasm execution** in an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path with `coi-serviceworker.js` for GitHub Pages and automatic WebAssembly JSPI fallback)
-- **Zero-drift rendering & audio core**: `artifacts/micropixel-core.wasm` is compiled directly from MicroPixel's zero-ESP-dependency C++23 `GuestScene`, `AppSurfaceCompositor`, `SoftwarePixelCompositor`, all 10 `raster_kernels`, font rasterizer, and 4-waveform `AudioMixer`
-- **Multi-board profiles**: 10 display-equipped boards (default `reterminal-d1001` with SVG bezel, `sensecap-watcher` circular display + knob, `esp-mosaico` rounded display, `metalio-claw4`, etc.) + `null` headless gate
-- **Prebuilt static deployment**: includes prebuilt `artifacts/micropixel-core.wasm` and 11 built-in `.mpxsim` sample apps so deploying to GitHub Pages / static hosts requires only Node.js + pnpm (no WASI-SDK or ESP-IDF needed in CI)
+[![CI](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/ci.yml)
+[![Deploy to GitHub Pages](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Quick Start (Local)
+Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directly in the browser or headless in Node.js — no physical ESP32 board, ESP-IDF, or `wamrc` required.
+
+**Live Demo:** https://wkstr.github.io/micropixel-web-sim/
+
+## Highlights
+
+- **Native Guest Wasm execution**: Runs MicroPixel `.wasm` / `.mpxsim` apps inside an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path, with `coi-serviceworker.js` and automatic WebAssembly JSPI fallback) with a 3000 ms Watchdog kill switch.
+- **Pixel- and sample-accurate core**: Uses `artifacts/micropixel-core.wasm` compiled directly from MicroPixel's C++23 `GuestScene`, `AppSurfaceCompositor`, `SoftwarePixelCompositor`, all 10 DirectSurface `raster_kernels`, font rasterizer, and 4-waveform `AudioMixer`.
+- **Multi-board simulation**: Switch between 10 display-equipped board profiles (including circular/rounded bezels, safe-inset guides, and board-specific peripherals) plus a `null` headless gate.
+- **Built-in developer tools**: Suspend/Resume with frozen monotonic clock, virtual IMU/GPIO/Battery/Haptics/Gamepad controls, PNG screenshot, 60 FPS video recording, IndexedDB KV persistence (`runtime_nvs` quotas), and an on-demand DevTools drawer (Console, ABI Trace, FPS/dirty-rect heatmap, Quotas).
+- **Deterministic headless CI**: Run scripted scenarios and golden-frame checks in Node.js via `@micropixel/cli-headless`.
+
+## Supported Boards
+
+| Board ID | Device | MCU | Display | Shape / Safe Inset | Key Peripherals |
+|---|---|---|---|---|---|
+| `reterminal-d1001` *(default)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | Rect, SVG bezel | 3-pt touch, ES8311 audio, power key |
+| `metalio-claw4` | Metalio-Claw4 | ESP32-P4 | 720×720 (BGR888) | Square | 5-pt touch, Accel+Mag, Haptics, Battery, GPIO |
+| `m5stack-tab5` | M5Stack Tab5 | ESP32-P4 | 720×1280 (RGB565) | Portrait | 5-pt touch, 6-axis IMU, Battery, 20× GPIO |
+| `ksdiy-p4c5` / `ksdiy-p4c5-landscape` | KSDIY ESP32-P4C5 | ESP32-P4 | 480×800 / 800×480 | Portrait / Landscape | Touch, 6-axis IMU, Battery |
+| `esp-mosaico` | ESP-Mosaico | ESP32-S31 | 480×480 (RGB565) | Rounded (24 px inset) | 5-pt touch, 6-axis IMU+Mag, Haptics, Battery, GPIO |
+| `sensecap-watcher` | SenseCAP Watcher | ESP32-S3 | 412×412 (RGB565) | Circle (60 px inset) | Touch, Rotary Knob + Press, Battery |
+| `esp-box-3` | ESP32-S3-BOX-3 | ESP32-S3 | 320×240 (RGB565 BE) | Landscape | Touch, 6-axis IMU, 12× GPIO |
+| `szpi-esp32s3` | LCKFB SZPI | ESP32-S3 | 320×240 (RGB565 BE) | Landscape | Touch, 6-axis IMU, 2× GPIO |
+| `m5stack-cores3` | M5Stack CoreS3 | ESP32-S3 | 320×240 (RGB565 BE) | Landscape | Touch, 6-axis IMU, Battery |
+| `null` | Headless Gate | ESP32-P4 | None | Headless | All optional peripherals unavailable |
+
+## Usage
+
+Open the [live simulator](https://wkstr.github.io/micropixel-web-sim/) and pick any of the 11 prebuilt apps from **Built-in Apps** (`blocks`, `snake`, `jump-jump`, `maze-evil`, `tomb-explorer`, `gravity-balls`, `tilt`, `sdk-demo`, `chinese-demo`, `font-benchmark`, `polygon-benchmark`), or drag and drop a local `.wasm`, `.mpxsim`, or CJK `.ttf` / `.cbin` font file onto the stage.
+
+### Keyboard Controls
+
+| Key | MicroPixel Action |
+|---|---|
+| `Arrow Keys` | Up / Down / Left / Right |
+| `Enter` / `Space` | Confirm |
+| `Esc` / `Backspace` | Back |
+| `M` | Menu |
+| `Z` / `X` / `A` / `S` | Gamepad South / East / West / North |
+
+Standard USB/Bluetooth gamepads are also supported via the browser Gamepad API.
+
+### URL Parameters
+
+- `?board=<board-id>` — select initial board profile (e.g. `?board=sensecap-watcher`)
+- `?app=<app-id>` — auto-launch a built-in app (e.g. `?app=snake`)
+- `?embed=1` — compact embed mode for `<iframe>` integration
+
+## Local Development
+
+Requires Node.js >= 22 and pnpm 10+.
 
 ```bash
 pnpm install
@@ -16,61 +66,51 @@ pnpm run serve
 # Open http://127.0.0.1:4178
 ```
 
-Or run the Vite dev server with HMR:
+For frontend hot module replacement:
 
 ```bash
 pnpm run dev
 ```
 
-## Testing
+### Tests
 
 ```bash
 pnpm run test                              # Vitest unit tests (@micropixel/sim-core)
-pnpm run test:apps                         # Headless Node.js smoke tests across all 11 built-in apps
-python3 -m unittest tests/test_web_sim.py  # Packaging & local COOP/COEP HTTP bridge tests
+pnpm run test:apps                         # Headless smoke tests for all 11 built-in apps
+python3 -m unittest tests/test_web_sim.py  # Packaging & local COOP/COEP bridge tests
 ```
 
-## Deploy to GitHub Pages
+## Syncing with Upstream MicroPixel
 
-This repository ships with `.github/workflows/deploy-pages.yml` and `apps/web/public/coi-serviceworker.js`:
+This repository bundles prebuilt `artifacts/micropixel-core.wasm` and built-in `.mpxsim` packages so static builds and CI do not require WASI-SDK or ESP-IDF.
 
-1. Create a GitHub repository and push `main`:
-   ```bash
-   git remote add origin <your-github-repo-url>
-   git push -u origin main
-   ```
-2. On GitHub, open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
-3. The **Deploy to GitHub Pages** workflow runs automatically on push to `main` (or manually via **Actions → Deploy to GitHub Pages → Run workflow**) and publishes `apps/web/dist/`.
-
-> Note: GitHub Pages does not support custom HTTP response headers. On first visit, `coi-serviceworker.js` activates Cross-Origin Isolation and reloads once so `SharedArrayBuffer + Atomics.wait` works seamlessly (and automatically falls back to WebAssembly JSPI if Service Workers are blocked).
-
-## Syncing Upstream MicroPixel Changes
-
-Whenever the upstream `micropixel` repository updates ABI headers, board profiles, rendering/audio core, or built-in apps, run locally with WASI-SDK installed:
+To resync ABI bindings, board profiles, `micropixel-core.wasm`, and sample apps from a local `micropixel` checkout (requires WASI-SDK):
 
 ```bash
 MICROPIXEL_ROOT=../micropixel pnpm run sync:upstream
-pnpm run build
-pnpm run test
-pnpm run test:apps
+pnpm run build && pnpm run test && pnpm run test:apps
 ```
 
-To also rebuild and run all 23 upstream ABI conformance tests locally:
+To also build and run all 23 upstream ABI conformance tests:
 
 ```bash
 MICROPIXEL_ROOT=../micropixel pnpm run sync:conformance
 pnpm run test:conformance
 ```
 
-## Repository Layout
+## Project Layout
 
 ```text
-├── apps/web/                 # Browser SPA (Vite + Worker + AudioWorklet + skins)
+├── apps/web/                 # Browser SPA (Vite, Web Worker, AudioWorklet, board skins)
 ├── packages/sim-core/        # Isomorphic ABI 2.0 host runtime (Browser + Node.js)
-├── packages/cli-headless/    # Headless deterministic scenario & app test runner
-├── artifacts/                # Prebuilt micropixel-core.wasm + 11 built-in .mpxsim apps
-├── core/                     # core_exports.cpp, shims, WASI-SDK build scripts
+├── packages/cli-headless/    # Deterministic Node.js scenario & conformance runner
+├── artifacts/                # Prebuilt micropixel-core.wasm and 11 .mpxsim apps
+├── core/                     # C++23 core_exports.cpp, shims, and WASI-SDK build scripts
 ├── scripts/                  # Upstream sync & ABI/board profile generators
-├── server/                   # Local COOP/COEP HTTP dev server & control bridge
-└── tests/                    # Python packaging & HTTP bridge unit tests
+├── server/                   # Local COOP/COEP HTTP server and CLI control bridge
+└── tests/                    # Python packaging and HTTP bridge tests
 ```
+
+## License
+
+Licensed under [Apache-2.0](LICENSE).
