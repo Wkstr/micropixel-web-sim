@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   GRAVITY,
   ORIENTATION_PRESETS,
+  accelToEuler,
   applyStageDrag,
   eulerToAccel,
   eulerToMatrix,
@@ -74,6 +75,27 @@ describe("D1001 LSM6DS3TR-C 3D IMU kinematics", () => {
     expect(gx).toBeCloseTo(((10 * Math.PI) / 180) / 0.1, 3);
     expect(gy).toBeCloseTo(0, 3);
     expect(gz).toBeCloseTo(0, 3);
+  });
+
+  it("inverts raw acceleration vectors back to matching 3D orientation direction and returns null at 0g", () => {
+    expect(accelToEuler(0, 0, 0)).toBeNull();
+
+    const samples: Array<[number, number, number]> = [
+      [0, 0, GRAVITY],
+      [0, 0, -GRAVITY],
+      [0, GRAVITY, 0],
+      [-4.9, 2.5, 8.1],
+      [6.2, -3.1, -5.0],
+    ];
+    for (const [ax, ay, az] of samples) {
+      const euler = accelToEuler(ax, ay, az);
+      expect(euler).not.toBeNull();
+      const [rx, ry, rz] = eulerToAccel(euler!.alpha, euler!.beta, euler!.gamma);
+      const mag = Math.hypot(ax, ay, az);
+      expect(rx / GRAVITY).toBeCloseTo(ax / mag, 4);
+      expect(ry / GRAVITY).toBeCloseTo(ay / mag, 4);
+      expect(rz / GRAVITY).toBeCloseTo(az / mag, 4);
+    }
   });
 
   it("parses CSV and JSON IMU trajectories", () => {

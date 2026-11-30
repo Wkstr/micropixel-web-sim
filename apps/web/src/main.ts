@@ -23,6 +23,7 @@ import { CanvasPresenter } from "./shell/canvas-presenter.js";
 import { HostRouter } from "./shell/host-router.js";
 import {
   ORIENTATION_PRESETS,
+  accelToEuler,
   applyStageDrag,
   eulerToMatrix,
   matrixToAccel,
@@ -809,21 +810,60 @@ function renderPeripheralsPanel(): void {
                 <div class="imu-face imu-side-bottom"></div>
               </div>
             </div>
+            <span id="imu-g-badge" class="imu-g-badge">1.00g</span>
           </div>
           <div class="imu-stage-hint">Drag 3D · Shift+drag roll</div>
         </div>
       </div>
+      <div class="imu-accel-box">
+        <div class="imu-accel-header">
+          <span class="imu-accel-title">Acceleration (m/s²)</span>
+          <div class="imu-seg" role="group" aria-label="Acceleration mode">
+            <button id="imu-mode-linear" class="active" type="button" title="Add dynamic linear acceleration on top of 3D gravity">+ Linear</button>
+            <button id="imu-mode-raw" type="button" title="Directly set raw sensor (ax, ay, az) values">Raw XYZ</button>
+          </div>
+        </div>
+        <div class="imu-accel-grid">
+          <div class="imu-sliders-col">
+            <div class="imu-axis-row">
+              <span class="imu-axis-tag ax">aX</span>
+              <input id="imu-ax-rng" type="range" min="-20" max="20" step="0.1" value="0" />
+              <input id="imu-ax-num" class="imu-axis-num" type="number" step="0.1" min="-40" max="40" value="0" />
+            </div>
+            <div class="imu-axis-row">
+              <span class="imu-axis-tag ay">aY</span>
+              <input id="imu-ay-rng" type="range" min="-20" max="20" step="0.1" value="0" />
+              <input id="imu-ay-num" class="imu-axis-num" type="number" step="0.1" min="-40" max="40" value="0" />
+            </div>
+            <div class="imu-axis-row">
+              <span class="imu-axis-tag az">aZ</span>
+              <input id="imu-az-rng" type="range" min="-20" max="20" step="0.1" value="0" />
+              <input id="imu-az-num" class="imu-axis-num" type="number" step="0.1" min="-40" max="40" value="0" />
+            </div>
+          </div>
+          <div class="imu-push-wrap">
+            <div id="imu-push-pad" class="imu-push-pad" title="Drag to push screen X/Y acceleration (intuitive screen direction)">
+              <svg class="imu-push-vec" viewBox="0 0 82 82" aria-hidden="true">
+                <line id="imu-push-line" x1="41" y1="41" x2="41" y2="41" stroke="#0f766e" stroke-width="2" stroke-linecap="round" />
+              </svg>
+              <div id="imu-push-puck" class="imu-push-puck"></div>
+            </div>
+            <label class="imu-spring-label"><input id="imu-spring" type="checkbox" checked /> Spring</label>
+          </div>
+        </div>
+      </div>
       <div id="imu-readout" class="imu-readout">A:  0.00,  0.00, +9.81 m/s²<br/>G:  0.00,  0.00,  0.00 rad/s</div>
-      <div class="btn-grid">
-        <button id="imu-fig8" class="btn-sm">Figure-8</button>
+      <div class="imu-actions-4">
+        <button id="imu-zero-g" class="btn-sm" title="Hold for 0g free-fall weightlessness">0g Hold</button>
         <button id="imu-shake" class="btn-sm">Shake</button>
+        <button id="imu-fig8" class="btn-sm">Fig-8</button>
         <label class="btn-sm" style="text-align:center;">
-          CSV/JSON
+          CSV
           <input id="imu-traj-file" type="file" accept=".csv,.json,.txt" hidden />
         </label>
       </div>
       <div class="row" style="margin-top:6px;margin-bottom:0;">
-        <span style="font-size:10.5px;">Frame: +X right, +Y up, +Z out</span>
+        <span style="font-size:10.5px;">+X right, +Y up, +Z out</span>
         <span id="imu-traj-status" class="badge">idle</span>
       </div>
     </div>`
@@ -891,28 +931,106 @@ function renderPeripheralsPanel(): void {
     const btnResetOrient = sidePanel.querySelector("#imu-reset") as HTMLButtonElement;
     const stageEl = sidePanel.querySelector("#imu-stage") as HTMLElement;
     const device3dEl = sidePanel.querySelector("#imu-device-3d") as HTMLElement;
+    const gBadge = sidePanel.querySelector("#imu-g-badge") as HTMLElement;
+    const btnModeLinear = sidePanel.querySelector("#imu-mode-linear") as HTMLButtonElement;
+    const btnModeRaw = sidePanel.querySelector("#imu-mode-raw") as HTMLButtonElement;
+    const axRng = sidePanel.querySelector("#imu-ax-rng") as HTMLInputElement;
+    const ayRng = sidePanel.querySelector("#imu-ay-rng") as HTMLInputElement;
+    const azRng = sidePanel.querySelector("#imu-az-rng") as HTMLInputElement;
+    const axNum = sidePanel.querySelector("#imu-ax-num") as HTMLInputElement;
+    const ayNum = sidePanel.querySelector("#imu-ay-num") as HTMLInputElement;
+    const azNum = sidePanel.querySelector("#imu-az-num") as HTMLInputElement;
+    const pushPad = sidePanel.querySelector("#imu-push-pad") as HTMLElement;
+    const pushPuck = sidePanel.querySelector("#imu-push-puck") as HTMLElement;
+    const pushLine = sidePanel.querySelector("#imu-push-line") as unknown as SVGLineElement;
+    const springChk = sidePanel.querySelector("#imu-spring") as HTMLInputElement;
     const readout = sidePanel.querySelector("#imu-readout") as HTMLElement;
+    const btnZeroG = sidePanel.querySelector("#imu-zero-g") as HTMLButtonElement;
     const btnFig8 = sidePanel.querySelector("#imu-fig8") as HTMLButtonElement;
     const trajFile = sidePanel.querySelector("#imu-traj-file") as HTMLInputElement;
     const trajStatus = sidePanel.querySelector("#imu-traj-status") as HTMLElement;
 
     let currentMat: Mat3 = eulerToMatrix(0, 0, 0);
+    let accelMode: "linear" | "raw" = "linear";
+    let linearAccel: [number, number, number] = [0, 0, 0];
+    let rawAccel: [number, number, number] = [0, 0, 9.81];
+    let zeroGHeld = false;
     let lastEmitMs = performance.now();
     let gyroDecayTimer = 0;
 
+    const PUSH_MAX_MS2 = 16;
+
     const fmtSigned = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
-    const fmtDeg = (v: number) => {
+    const fmtOne = (v: number) => {
       const r = Math.round(v * 10) / 10;
       return Object.is(r, -0) ? "0" : String(r);
     };
 
+    const computeOutputAccel = (): [number, number, number] => {
+      if (zeroGHeld) return [0, 0, 0];
+      if (accelMode === "raw") return [rawAccel[0], rawAccel[1], rawAccel[2]];
+      const g = matrixToAccel(currentMat);
+      return [g[0] + linearAccel[0], g[1] + linearAccel[1], g[2] + linearAccel[2]];
+    };
+
+    const renderDeviceTransform = () => {
+      // Visually jolt the 3D D1001 model slightly in response to dynamic linear acceleration
+      const jx = accelMode === "linear" && !zeroGHeld ? Math.max(-14, Math.min(14, -linearAccel[0] * 0.7)) : 0;
+      const jy = accelMode === "linear" && !zeroGHeld ? Math.max(-14, Math.min(14, linearAccel[1] * 0.7)) : 0;
+      const prefix = jx !== 0 || jy !== 0 ? `translate3d(${jx.toFixed(1)}px,${jy.toFixed(1)}px,0) ` : "";
+      device3dEl.style.transform = `${prefix}${matrixToCssTransform(currentMat)}`;
+    };
+
+    const syncAccelInputs = (skipNum?: HTMLInputElement) => {
+      const src = accelMode === "linear" ? linearAccel : rawAccel;
+      const clampSlider = (v: number) => String(Math.max(-20, Math.min(20, v)));
+      axRng.value = clampSlider(src[0]);
+      ayRng.value = clampSlider(src[1]);
+      azRng.value = clampSlider(src[2]);
+      if (skipNum !== axNum) axNum.value = fmtOne(src[0]);
+      if (skipNum !== ayNum) ayNum.value = fmtOne(src[1]);
+      if (skipNum !== azNum) azNum.value = fmtOne(src[2]);
+
+      // Update circular XY Screen-Push joystick visual (-ax = screen right, +ay = screen down)
+      const nx = Math.max(-1, Math.min(1, -src[0] / PUSH_MAX_MS2));
+      const ny = Math.max(-1, Math.min(1, src[1] / PUSH_MAX_MS2));
+      const len = Math.hypot(nx, ny);
+      const cx = len > 1 ? nx / len : nx;
+      const cy = len > 1 ? ny / len : ny;
+      const px = 41 + cx * 32;
+      const py = 41 + cy * 32;
+      pushPuck.style.left = `${px}px`;
+      pushPuck.style.top = `${py}px`;
+      pushLine.setAttribute("x2", px.toFixed(1));
+      pushLine.setAttribute("y2", py.toFixed(1));
+    };
+
     const renderReadout = (a: [number, number, number], g: [number, number, number]) => {
+      const gMag = Math.hypot(a[0], a[1], a[2]) / 9.80665;
+      gBadge.textContent = `${gMag.toFixed(2)}g`;
       readout.innerHTML = `A: ${fmtSigned(a[0])}, ${fmtSigned(a[1])}, ${fmtSigned(a[2])} m/s²<br/>G: ${fmtSigned(g[0])}, ${fmtSigned(g[1])}, ${fmtSigned(g[2])} rad/s`;
+    };
+
+    const emitSensors = (gyro: [number, number, number], decayGyro = false) => {
+      const accel = computeOutputAccel();
+      renderDeviceTransform();
+      renderReadout(accel, gyro);
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
+      if (p.imu === "6dof") {
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [gyro[0], gyro[1], gyro[2], 0] });
+        clearTimeout(gyroDecayTimer);
+        if (decayGyro && (Math.abs(gyro[0]) > 0.01 || Math.abs(gyro[1]) > 0.01 || Math.abs(gyro[2]) > 0.01)) {
+          gyroDecayTimer = window.setTimeout(() => {
+            renderReadout(computeOutputAccel(), [0, 0, 0]);
+            router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [0, 0, 0, 0] });
+          }, 90);
+        }
+      }
     };
 
     const applyMatrix = (
       nextMat: Mat3,
-      opts?: { presetId?: string; skipInputSync?: HTMLInputElement; zeroGyro?: boolean },
+      opts?: { presetId?: string; skipInputSync?: HTMLInputElement; zeroGyro?: boolean; keepRaw?: boolean },
     ) => {
       const now = performance.now();
       const dtSec = Math.max(0.016, (now - lastEmitMs) / 1000);
@@ -920,12 +1038,10 @@ function renderPeripheralsPanel(): void {
       currentMat = nextMat;
       lastEmitMs = now;
 
-      device3dEl.style.transform = matrixToCssTransform(currentMat);
-
       const euler = matrixToEuler(currentMat);
-      if (opts?.skipInputSync !== alphaInput) alphaInput.value = fmtDeg(euler.alpha);
-      if (opts?.skipInputSync !== betaInput) betaInput.value = fmtDeg(euler.beta);
-      if (opts?.skipInputSync !== gammaInput) gammaInput.value = fmtDeg(euler.gamma);
+      if (opts?.skipInputSync !== alphaInput) alphaInput.value = fmtOne(euler.alpha);
+      if (opts?.skipInputSync !== betaInput) betaInput.value = fmtOne(euler.beta);
+      if (opts?.skipInputSync !== gammaInput) gammaInput.value = fmtOne(euler.gamma);
       if (opts?.presetId) {
         presetSelect.value = opts.presetId;
       } else {
@@ -938,17 +1054,42 @@ function renderPeripheralsPanel(): void {
         presetSelect.value = matched ? matched.id : "custom";
       }
 
-      const accel = matrixToAccel(currentMat);
-      renderReadout(accel, gyro);
-      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
-      if (p.imu === "6dof") {
-        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [gyro[0], gyro[1], gyro[2], 0] });
-        clearTimeout(gyroDecayTimer);
-        if (!opts?.zeroGyro && (Math.abs(gyro[0]) > 0.01 || Math.abs(gyro[1]) > 0.01 || Math.abs(gyro[2]) > 0.01)) {
-          gyroDecayTimer = window.setTimeout(() => {
-            renderReadout(matrixToAccel(currentMat), [0, 0, 0]);
-            router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [0, 0, 0, 0] });
-          }, 90);
+      if (accelMode === "raw" && !opts?.keepRaw) {
+        const g = matrixToAccel(currentMat);
+        rawAccel = [g[0], g[1], g[2]];
+        syncAccelInputs();
+      }
+      emitSensors(gyro, !opts?.zeroGyro);
+    };
+
+    const setAccelMode = (mode: "linear" | "raw") => {
+      if (accelMode === mode) return;
+      if (mode === "raw") {
+        rawAccel = computeOutputAccel();
+      } else {
+        linearAccel = [0, 0, 0];
+      }
+      accelMode = mode;
+      btnModeLinear.classList.toggle("active", mode === "linear");
+      btnModeRaw.classList.toggle("active", mode === "raw");
+      syncAccelInputs();
+      emitSensors([0, 0, 0]);
+    };
+
+    const applyAccelValues = (ax: number, ay: number, az: number, skipNum?: HTMLInputElement) => {
+      if (accelMode === "linear") {
+        linearAccel = [ax, ay, az];
+        syncAccelInputs(skipNum);
+        emitSensors([0, 0, 0]);
+      } else {
+        rawAccel = [ax, ay, az];
+        syncAccelInputs(skipNum);
+        // Reflect direction of raw acceleration vector on the 3D D1001 model!
+        const dir = accelToEuler(ax, ay, az);
+        if (dir) {
+          applyMatrix(eulerToMatrix(dir.alpha, dir.beta, dir.gamma), { zeroGyro: true, keepRaw: true });
+        } else {
+          emitSensors([0, 0, 0]);
         }
       }
     };
@@ -962,16 +1103,81 @@ function renderPeripheralsPanel(): void {
 
     // Initialize 3D view at Display up (0, 0, 0) matching tabletop resting state
     emitCurrentImuState = () => {
-      const accel = matrixToAccel(currentMat);
+      const accel = computeOutputAccel();
       router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
     };
     applyMatrix(eulerToMatrix(0, 0, 0), { presetId: "display-up", zeroGyro: true });
+    syncAccelInputs();
+
+    btnModeLinear.onclick = () => setAccelMode("linear");
+    btnModeRaw.onclick = () => setAccelMode("raw");
+
+    const onAxisSlider = () => {
+      stopActiveImuPreset();
+      applyAccelValues(Number(axRng.value), Number(ayRng.value), Number(azRng.value));
+    };
+    axRng.oninput = onAxisSlider;
+    ayRng.oninput = onAxisSlider;
+    azRng.oninput = onAxisSlider;
+
+    const onAxisNumber = (src: HTMLInputElement) => {
+      stopActiveImuPreset();
+      const x = Number(axNum.value);
+      const y = Number(ayNum.value);
+      const z = Number(azNum.value);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      applyAccelValues(x, y, z, src);
+    };
+    axNum.oninput = () => onAxisNumber(axNum);
+    ayNum.oninput = () => onAxisNumber(ayNum);
+    azNum.oninput = () => onAxisNumber(azNum);
+
+    // Circular XY Screen-Push joystick (drag right -> screen right / -aX, drag down -> screen down / +aY)
+    let pushDragging = false;
+    const updateFromPushPad = (ev: PointerEvent) => {
+      const rect = pushPad.getBoundingClientRect();
+      const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
+      const len = Math.hypot(nx, ny);
+      const cx = len > 1 ? nx / len : nx;
+      const cy = len > 1 ? ny / len : ny;
+      const targetAx = -cx * PUSH_MAX_MS2;
+      const targetAy = cy * PUSH_MAX_MS2;
+      const targetAz = accelMode === "linear" ? linearAccel[2] : rawAccel[2];
+      applyAccelValues(targetAx, targetAy, targetAz);
+    };
+    pushPad.onpointerdown = (ev) => {
+      ev.preventDefault();
+      stopActiveImuPreset();
+      pushPad.setPointerCapture(ev.pointerId);
+      pushDragging = true;
+      updateFromPushPad(ev);
+    };
+    pushPad.onpointermove = (ev) => {
+      if (pushDragging) updateFromPushPad(ev);
+    };
+    const releasePushPad = () => {
+      if (!pushDragging) return;
+      pushDragging = false;
+      if (springChk.checked) {
+        if (accelMode === "linear") {
+          applyAccelValues(0, 0, linearAccel[2]);
+        } else {
+          const g = matrixToAccel(currentMat);
+          applyAccelValues(0, 0, g[2]);
+        }
+      }
+    };
+    pushPad.onpointerup = releasePushPad;
+    pushPad.onpointercancel = releasePushPad;
 
     presetSelect.onchange = () => {
       stopActiveImuPreset();
+      linearAccel = [0, 0, 0];
       const pr = ORIENTATION_PRESETS.find((x) => x.id === presetSelect.value);
       if (pr) {
         applyMatrix(eulerToMatrix(pr.alpha, pr.beta, pr.gamma), { presetId: pr.id, zeroGyro: true });
+        syncAccelInputs();
       }
     };
 
@@ -989,8 +1195,17 @@ function renderPeripheralsPanel(): void {
 
     btnResetOrient.onclick = () => {
       stopActiveImuPreset();
+      zeroGHeld = false;
+      btnZeroG.classList.remove("active");
+      linearAccel = [0, 0, 0];
+      if (accelMode === "raw") {
+        accelMode = "linear";
+        btnModeLinear.classList.add("active");
+        btnModeRaw.classList.remove("active");
+      }
       const pr = ORIENTATION_PRESETS.find((x) => x.id === presetSelect.value) ?? ORIENTATION_PRESETS[0];
       applyMatrix(eulerToMatrix(pr.alpha, pr.beta, pr.gamma), { presetId: pr.id, zeroGyro: true });
+      syncAccelInputs();
     };
 
     let stageDragging = false;
@@ -1024,6 +1239,25 @@ function renderPeripheralsPanel(): void {
     };
     stageEl.ondblclick = () => btnResetOrient.click();
 
+    // Hold for 0g weightless free-fall
+    const startZeroG = (ev: PointerEvent) => {
+      ev.preventDefault();
+      stopActiveImuPreset();
+      btnZeroG.setPointerCapture(ev.pointerId);
+      zeroGHeld = true;
+      btnZeroG.classList.add("active");
+      emitSensors([0, 0, 0]);
+    };
+    const endZeroG = () => {
+      if (!zeroGHeld) return;
+      zeroGHeld = false;
+      btnZeroG.classList.remove("active");
+      emitSensors([0, 0, 0]);
+    };
+    btnZeroG.onpointerdown = startZeroG;
+    btnZeroG.onpointerup = endZeroG;
+    btnZeroG.onpointercancel = endZeroG;
+
     btnFig8.onclick = () => {
       if (btnFig8.classList.contains("active")) {
         stopActiveImuPreset();
@@ -1046,14 +1280,26 @@ function renderPeripheralsPanel(): void {
 
     (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
       stopActiveImuPreset();
-      const base = matrixToAccel(currentMat);
-      const burst: [number, number, number] = [base[0] + 16, base[1] - 13, base[2] + 9];
-      renderReadout(burst, [2.4, -1.8, 1.5]);
-      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [burst[0], burst[1], burst[2], 0] });
-      if (p.imu === "6dof") {
-        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [2.4, -1.8, 1.5, 0] });
-      }
-      window.setTimeout(() => applyMatrix(currentMat, { zeroGyro: true }), 200);
+      if (accelMode !== "linear") setAccelMode("linear");
+      const t0 = performance.now();
+      const durationMs = 380;
+      trajStatus.textContent = "shake";
+      trajStatus.className = "badge ok";
+      imuMotionTimer = window.setInterval(() => {
+        const elapsed = performance.now() - t0;
+        if (elapsed >= durationMs) {
+          stopActiveImuPreset();
+          linearAccel = [0, 0, 0];
+          syncAccelInputs();
+          emitSensors([0, 0, 0]);
+          return;
+        }
+        const env = 1 - elapsed / durationMs;
+        const ph = (elapsed / 1000) * Math.PI * 2 * 11;
+        linearAccel = [Math.sin(ph) * 19 * env, Math.cos(ph * 1.3) * 15 * env, Math.sin(ph * 0.8) * 12 * env];
+        syncAccelInputs();
+        emitSensors([Math.cos(ph) * 2.8 * env, -Math.sin(ph) * 2.2 * env, Math.sin(ph * 1.5) * 1.8 * env]);
+      }, 16);
     };
 
     trajFile.onchange = async () => {

@@ -162,6 +162,31 @@ export function attitudeToAccel(pitchDeg: number, rollDeg: number): [number, num
   return eulerToAccel(0, pitchDeg, rollDeg);
 }
 
+/**
+ * Invert an arbitrary specific-force vector (ax, ay, az) into matching (α=0, β, γ) degrees
+ * so the 3D device visualization reflects the direction of raw acceleration sliders.
+ * Returns null if |a| is near zero (free-fall).
+ */
+export function accelToEuler(ax: number, ay: number, az: number): OrientationEuler | null {
+  const mag = Math.hypot(ax, ay, az);
+  if (mag < 1e-3) return null;
+  const ux = ax / mag;
+  const uy = ay / mag;
+  const uz = az / mag;
+  const xz = Math.hypot(ux, uz);
+  if (xz < 1e-5) {
+    return { alpha: 0, beta: uy >= 0 ? 90 : -90, gamma: 0 };
+  }
+  if (uz >= 0) {
+    const beta = Math.atan2(uy, xz) * RAD2DEG;
+    const gamma = Math.atan2(-ux, uz) * RAD2DEG;
+    return { alpha: 0, beta: cleanZero(beta), gamma: cleanZero(gamma) };
+  }
+  const beta = Math.atan2(uy, -xz) * RAD2DEG;
+  const gamma = Math.atan2(ux, -uz) * RAD2DEG;
+  return { alpha: 0, beta: cleanZero(beta), gamma: cleanZero(gamma) };
+}
+
 /** Compute right-handed device-frame angular velocity (rad/s) from R_prev -> R_next over dtSec. */
 export function relativeGyro(prevR: Mat3, nextR: Mat3, dtSec: number): [number, number, number] {
   if (!(dtSec > 1e-4)) return [0, 0, 0];
