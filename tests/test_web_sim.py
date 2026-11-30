@@ -27,9 +27,12 @@ class PrebuiltArtifactsTest(unittest.TestCase):
     def test_prebuilt_core_and_catalog_exist(self) -> None:
         core_wasm = REPO_ROOT / "artifacts" / "micropixel-core.wasm"
         sysui_wasm = REPO_ROOT / "artifacts" / "micropixel-sysui.wasm"
+        cjk_font = REPO_ROOT / "artifacts" / "fonts" / "sysui-cjk-subset.ttf"
         catalog_path = REPO_ROOT / "artifacts" / "apps" / "catalog.json"
         self.assertTrue(core_wasm.is_file(), f"Missing {core_wasm}")
         self.assertTrue(sysui_wasm.is_file(), f"Missing {sysui_wasm}")
+        self.assertTrue(cjk_font.is_file(), f"Missing {cjk_font}")
+        self.assertLess(cjk_font.stat().st_size, 300 * 1024)
         self.assertTrue(catalog_path.is_file(), f"Missing {catalog_path}")
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(catalog.get("apps", [])), 1)

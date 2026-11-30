@@ -30,6 +30,10 @@ export interface SysUiCallbacks {
   onSetBrightness(percent: number): void;
   onSetVolume(percent: number): void;
   onSetLocale(locale: string): void;
+  onSetTheme?(themeMode: number): void;
+  onSetPerfOverlay?(enabled: boolean): void;
+  onSetWifi?(enabled: boolean): void;
+  onSetAutoSleep?(enabled: boolean, timeoutMinutes: number): void;
   onOpenStatusLayer(overForeground: boolean): void;
   onCloseStatusLayer(returnToForeground: boolean): void;
   onPowerOff(): void;
@@ -355,6 +359,43 @@ export class SysUiController {
     return ok;
   }
 
+  setPerfMetrics(fps: number, frameUs: number, linearMemKib: number, frameCount: number): void {
+    if (!this.bridge) return;
+    this.bridge.setPerfMetrics({ fps, frameUs, linearMemKib, frameCount });
+    if (this.active && this.bridge.isStatusLayerOpen()) {
+      this.stepAndPresent(false);
+    }
+  }
+
+  setPerfOverlay(enabled: boolean): void {
+    if (!this.bridge) return;
+    this.bridge.setPerfOverlay(enabled);
+    if (this.active && this.bridge.isStatusLayerOpen()) {
+      this.stepAndPresent(false);
+    }
+  }
+
+  isPerfOverlayEnabled(): boolean {
+    return this.bridge ? this.bridge.isPerfOverlayEnabled() : false;
+  }
+
+  setWifiEnabled(enabled: boolean, connected = enabled): void {
+    this.wifiConnected = enabled && connected;
+    if (!this.bridge) return;
+    this.bridge.setWifiEnabled(enabled, connected);
+    if (this.active && this.isShowingUi()) {
+      this.stepAndPresent(false);
+    }
+  }
+
+  setAutoSleep(enabled: boolean, timeoutMinutes: number): void {
+    if (!this.bridge) return;
+    this.bridge.setAutoSleep(enabled, timeoutMinutes);
+    if (this.active && this.isShowingUi()) {
+      this.stepAndPresent(false);
+    }
+  }
+
   activate(startInHall: boolean): void {
     if (!this.bridge) return;
     this.active = true;
@@ -493,12 +534,23 @@ export class SysUiController {
           case SysUiHostEventType.SET_THEME:
             this.themeMode = ev.arg0;
             this.recompositeCoversForTheme();
+            this.callbacks.onSetTheme?.(ev.arg0);
             break;
           case SysUiHostEventType.SET_LOCALE: {
             const tag = SYSUI_LOCALES[ev.arg0] ?? "en";
             this.callbacks.onSetLocale(tag);
             break;
           }
+          case SysUiHostEventType.PERF_OVERLAY:
+            this.callbacks.onSetPerfOverlay?.(ev.arg0 !== 0);
+            break;
+          case SysUiHostEventType.SET_WIFI:
+            this.wifiConnected = ev.arg0 !== 0;
+            this.callbacks.onSetWifi?.(ev.arg0 !== 0);
+            break;
+          case SysUiHostEventType.SET_AUTO_SLEEP:
+            this.callbacks.onSetAutoSleep?.(ev.arg0 !== 0, ev.arg1);
+            break;
           case SysUiHostEventType.POWER_OFF:
             this.callbacks.onPowerOff();
             break;

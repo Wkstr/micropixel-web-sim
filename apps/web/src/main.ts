@@ -91,6 +91,10 @@ let brightness = 85;
 let volumePercent = 80;
 let batteryPercent = 85;
 let batteryCharging = true;
+let perfOverlayEnabled = false;
+let sysuiThemeMode = 0;
+let defaultCjkFontBytes: Uint8Array | null = null;
+let customFontUploaded = false;
 let suspended = false;
 let runningCatalogIndex = -1;
 let savedGuestFrameForStatus: ImageData | null = null;
@@ -321,6 +325,22 @@ const router = new HostRouter(currentBoard, presenter, {
     statusBadge.textContent = snap.lifecycle;
     statusBadge.className = `badge ${snap.lifecycle === "running" ? "ok" : snap.lifecycle === "failed" ? "err" : ""}`;
     fpsPill.textContent = `${snap.graphics.fps} FPS · ${snap.graphics.frameCount}f`;
+    const frameUs = snap.graphics.lastFrameUs;
+    const linearMemKib = Math.round(snap.quotas.linearMemoryBytes / 1024);
+    const guestCore =
+      snap.graphics.fps > 0 || frameUs > 0 ? Math.min(99, Math.max(1, Math.round((frameUs * 100) / 16667))) : 0;
+    const sysCore = snap.graphics.fps > 0 ? Math.min(45, 4 + Math.floor(guestCore / 5)) : 2;
+    const cpuTotal = Math.floor((sysCore + guestCore) / 2);
+    sysui.setPerfMetrics(snap.graphics.fps, frameUs, linearMemKib, snap.graphics.frameCount);
+    presenter.setPerfHud({
+      visible: perfOverlayEnabled && (!sysui.isActive() || !sysui.isShowingUi()),
+      fps: snap.graphics.fps,
+      frameUs,
+      cpuTotal,
+      cpuCore0: sysCore,
+      cpuCore1: guestCore,
+      themeMode: sysuiThemeMode,
+    });
     if (!devtoolsCollapsed && (activeTab === "graphics" || activeTab === "quotas")) {
       scheduleDevtoolsRender();
     }
@@ -371,6 +391,7 @@ const sysui = new SysUiController(presenter, {
       statusBadge.textContent = "running";
       statusBadge.className = "badge ok";
       btnControl.classList.remove("active");
+      presenter.setPerfHud({ visible: perfOverlayEnabled });
       syncUrlParams();
       return;
     }
@@ -407,6 +428,7 @@ const sysui = new SysUiController(presenter, {
   },
   onOpenStatusLayer(overForeground) {
     btnControl.classList.add("active");
+    presenter.setPerfHud({ visible: false });
     if (overForeground) {
       savedGuestFrameForStatus = presenter.captureFullImageData();
       router.setPresenterPaused(true);
@@ -426,6 +448,7 @@ const sysui = new SysUiController(presenter, {
       if (router.hasActiveWorker() && !suspended) {
         router.sendCmd({ type: "resume" });
       }
+      presenter.setPerfHud({ visible: perfOverlayEnabled });
     }
   },
   onSetBrightness(percent) {
@@ -447,6 +470,17 @@ const sysui = new SysUiController(presenter, {
   onSetLocale(tag) {
     localeSelect.value = tag;
     router.setLocale(tag);
+  },
+  onSetTheme(themeMode) {
+    sysuiThemeMode = themeMode;
+    presenter.setPerfHud({ themeMode });
+  },
+  onSetPerfOverlay(enabled) {
+    perfOverlayEnabled = enabled;
+    presenter.setPerfHud({
+      visible: enabled && (!sysui.isActive() || !sysui.isShowingUi()),
+      themeMode: sysuiThemeMode,
+    });
   },
   onPowerOff() {
     screenOn = false;
@@ -481,6 +515,22 @@ function buildSysUiCatalogApps(): SysUiCatalogApp[] {
   });
 }
 
+async function ensureDefaultCjkFont(): Promise<void> {
+  if (customFontUploaded) return;
+  if (!defaultCjkFontBytes) {
+    try {
+      const resp = await fetch("./artifacts/fonts/sysui-cjk-subset.ttf");
+      if (!resp.ok) return;
+      defaultCjkFontBytes = new Uint8Array(await resp.arrayBuffer());
+    } catch {
+      return;
+    }
+  }
+  if (customFontUploaded || !defaultCjkFontBytes) return;
+  router.setLanguageFontTtf(defaultCjkFontBytes);
+  sysui.installLanguageTtf(defaultCjkFontBytes);
+}
+
 async function syncBoardSysUi(startInHall: boolean): Promise<void> {
   if (currentBoard.id === "reterminal-d1001") {
     const ok = await sysui.load();
@@ -495,8 +545,15 @@ async function syncBoardSysUi(startInHall: boolean): Promise<void> {
         wifiConnected: true,
       });
       sysui.setLocale(localeSelect.value);
+      sysui.setPerfOverlay(perfOverlayEnabled);
       sysui.setRunningApp(runningCatalogIndex);
       sysui.activate(startInHall);
+      if (defaultCjkFontBytes && !customFontUploaded) {
+        sysui.installLanguageTtf(defaultCjkFontBytes);
+      } else {
+        void ensureDefaultCjkFont();
+      }
+      presenter.setPerfHud({ visible: perfOverlayEnabled && !startInHall, themeMode: sysuiThemeMode });
       setLauncherVisible(false);
       if (startInHall && !router.hasActiveWorker()) {
         statusBadge.textContent = "hall";
@@ -518,6 +575,7 @@ function suspendCurrentAppToHall(): void {
   }
   savedGuestFrameForStatus = null;
   btnControl.classList.remove("active");
+  presenter.setPerfHud({ visible: false });
   if (router.hasActiveWorker() && currentPkg) {
     // Capture live Guest display snapshot BEFORE LVGL Hall overwrites mainCanvas
     savedSuspendedGuestFrame = presenter.captureFullImageData();
@@ -1514,6 +1572,7 @@ async function loadAndRunUrl(
     sysui.setRunningApp(runningCatalogIndex);
     sysui.enterForeground();
   }
+  presenter.setPerfHud({ visible: perfOverlayEnabled, themeMode: sysuiThemeMode });
   router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
@@ -1565,6 +1624,7 @@ function returnHome(): void {
   btnSuspend.textContent = "Suspend";
   btnSuspend.classList.remove("active");
   btnControl.classList.remove("active");
+  presenter.setPerfHud({ visible: false });
   appSelect.value = "";
   statusBadge.textContent = sysui.isActive() ? "hall" : "idle";
   statusBadge.className = "badge";
@@ -1655,6 +1715,7 @@ fileFont.onchange = async () => {
   const f = fileFont.files?.[0];
   if (!f) return;
   const fontBytes = new Uint8Array(await f.arrayBuffer());
+  customFontUploaded = true;
   router.setLanguageFontTtf(fontBytes);
   sysui.installLanguageTtf(fontBytes);
   if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
@@ -1674,6 +1735,7 @@ btnSuspend.onclick = () => {
       savedSuspendedGuestFrame = null;
     }
     sysui.enterForeground();
+    presenter.setPerfHud({ visible: perfOverlayEnabled, themeMode: sysuiThemeMode });
     router.setPresenterPaused(false);
     router.sendCmd({ type: "resume" });
     suspended = false;
@@ -1830,6 +1892,7 @@ stage.ondrop = async (ev) => {
   if (!file) return;
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (file.name.endsWith(".ttf") || file.name.endsWith(".cbin")) {
+    customFontUploaded = true;
     router.setLanguageFontTtf(bytes);
     sysui.installLanguageTtf(bytes);
     if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
@@ -1890,6 +1953,7 @@ async function init(): Promise<void> {
   }
 
   // Activate real LVGL 9.6 D1001 System UI (App Hall, Settings, Control Center) when on reTerminal D1001
+  await ensureDefaultCjkFont();
   await syncBoardSysUi(!initialAppMatch && !appUrl);
 
   if (initialAppMatch) {

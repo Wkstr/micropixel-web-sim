@@ -10,6 +10,16 @@ export interface DirtyRectOverlay {
   ts: number;
 }
 
+export interface PerfHudOverlayState {
+  visible: boolean;
+  fps: number;
+  frameUs: number;
+  cpuTotal: number;
+  cpuCore0: number;
+  cpuCore1: number;
+  themeMode: number;
+}
+
 export class CanvasPresenter {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -22,6 +32,15 @@ export class CanvasPresenter {
   public showDirtyHeatmap = false;
   public showSafeInset = false;
   private safeInset = { top: 0, right: 0, bottom: 0, left: 0 };
+  private perfHud: PerfHudOverlayState = {
+    visible: false,
+    fps: 0,
+    frameUs: 0,
+    cpuTotal: 0,
+    cpuCore0: 0,
+    cpuCore1: 0,
+    themeMode: 0,
+  };
 
   // 60 FPS pure-screen MediaRecorder state
   private recorder: MediaRecorder | null = null;
@@ -105,6 +124,11 @@ export class CanvasPresenter {
     return new Uint8Array(ctx2d.getImageData(0, 0, targetSize, targetSize).data);
   }
 
+  setPerfHud(partial: Partial<PerfHudOverlayState>): void {
+    Object.assign(this.perfHud, partial);
+    this.redrawOverlay();
+  }
+
   redrawOverlay(): void {
     const ctx = this.overlayCtx;
     ctx.clearRect(0, 0, this.width, this.height);
@@ -134,6 +158,36 @@ export class CanvasPresenter {
         ctx.strokeRect(d.x + 1, d.y + 1, Math.max(1, d.width - 2), Math.max(1, d.height - 2));
         ctx.restore();
       }
+    }
+
+    if (this.perfHud.visible) {
+      const { fps, frameUs, cpuTotal, cpuCore0, cpuCore1, themeMode } = this.perfHud;
+      const msText = (frameUs / 1000).toFixed(1);
+      const label = `CPU ${cpuTotal}% [0:${cpuCore0} 1:${cpuCore1}]  FPS ${fps}  ${msText}ms`;
+      const fontSize = Math.max(14, Math.round(this.width * 0.022));
+      ctx.save();
+      ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const textW = ctx.measureText(label).width;
+      const padX = Math.round(fontSize * 0.65);
+      const padY = Math.round(fontSize * 0.35);
+      const pillW = Math.ceil(textW + padX * 2);
+      const pillH = Math.ceil(fontSize + padY * 2);
+      const pillX = Math.round((this.width - pillW) / 2);
+      const pillY = 7; // Matches D1001 status_layer_ui.cpp Scale480To800(4) = 7
+      const isLight = themeMode === 2;
+      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.86)" : themeMode === 1 ? "rgba(17, 31, 50, 0.80)" : "rgba(17, 18, 20, 0.78)";
+      ctx.strokeStyle = isLight ? "rgba(175, 168, 156, 0.75)" : "rgba(114, 210, 91, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, Math.round(pillH / 2));
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isLight ? "#1d2024" : "#f4f5f2";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, this.width / 2, pillY + pillH / 2 + 0.5);
+      ctx.restore();
     }
   }
 

@@ -17,6 +17,8 @@ export const SysUiHostEventType = {
   CLOSE_STATUS_LAYER: 9,
   POWER_OFF: 10,
   PERF_OVERLAY: 11,
+  SET_WIFI: 12,
+  SET_AUTO_SLEEP: 13,
 } as const;
 
 export const SysUiActivePage = {
@@ -82,6 +84,11 @@ interface SysUiExports {
   mp_sysui_set_locale(localeIdx: number): void;
   mp_sysui_set_theme(mode: number): void;
   mp_sysui_install_language_ttf(ptr: number, len: number): number;
+  mp_sysui_set_perf_metrics?(fps: number, frameUs: number, linearMemKib: number, frameCount: number): void;
+  mp_sysui_set_perf_overlay?(enabled: number): void;
+  mp_sysui_is_perf_overlay_enabled?(): number;
+  mp_sysui_set_wifi_enabled?(enabled: number, connected: number): void;
+  mp_sysui_set_auto_sleep?(enabled: number, timeoutMinutes: number): void;
   mp_sysui_enter_hall(): void;
   mp_sysui_enter_foreground(): void;
   mp_sysui_open_status_layer(): void;
@@ -223,6 +230,31 @@ export class SysUiWasmBridge {
     } finally {
       this.ex.mp_sysui_free(ptr);
     }
+  }
+
+  setPerfMetrics(opts: { fps: number; frameUs: number; linearMemKib: number; frameCount: number }): void {
+    this.ex.mp_sysui_set_perf_metrics?.(
+      Math.max(0, Math.round(opts.fps)) >>> 0,
+      Math.max(0, Math.round(opts.frameUs)) >>> 0,
+      Math.max(0, Math.round(opts.linearMemKib)) >>> 0,
+      Math.max(0, Math.round(opts.frameCount)) >>> 0,
+    );
+  }
+
+  setPerfOverlay(enabled: boolean): void {
+    this.ex.mp_sysui_set_perf_overlay?.(enabled ? 1 : 0);
+  }
+
+  isPerfOverlayEnabled(): boolean {
+    return (this.ex.mp_sysui_is_perf_overlay_enabled?.() ?? 0) === 1;
+  }
+
+  setWifiEnabled(enabled: boolean, connected = enabled): void {
+    this.ex.mp_sysui_set_wifi_enabled?.(enabled ? 1 : 0, connected ? 1 : 0);
+  }
+
+  setAutoSleep(enabled: boolean, timeoutMinutes: number): void {
+    this.ex.mp_sysui_set_auto_sleep?.(enabled ? 1 : 0, Math.max(0, Math.round(timeoutMinutes)) >>> 0);
   }
 
   enterHall(): void {

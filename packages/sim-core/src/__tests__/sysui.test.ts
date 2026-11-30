@@ -192,4 +192,56 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     const noCoverBytes = new Uint8Array(fs.readFileSync(path.join(appsDir, "chinese-demo.mpxsim")));
     expect(extractMpxSimCover(noCoverBytes)).toBeNull();
   });
+
+  it("loads built-in lightweight CJK subset font and renders zh-CN/ja-JP/ko-KR + perf HUD metrics", () => {
+    const fontPath = path.resolve(THIS_DIR, "../../../../artifacts/fonts/sysui-cjk-subset.ttf");
+    expect(fs.existsSync(fontPath)).toBe(true);
+    const fontBytes = new Uint8Array(fs.readFileSync(fontPath));
+    expect(fontBytes.byteLength).toBeLessThan(300 * 1024);
+
+    const sysui = SysUiWasmBridge.instantiate(new Uint8Array(fs.readFileSync(SYSUI_WASM_PATH)));
+    expect(sysui.installLanguageTtf(fontBytes)).toBe(true);
+
+    let now = 32;
+    const step = (ms = 32) => {
+      now += ms;
+      sysui.tick(now);
+    };
+
+    // Switch to zh-CN and verify Settings header renders crisp CJK glyphs (distinct from en)
+    sysui.setLocale("en");
+    step();
+    const enFrame = new Uint8Array(sysui.copyFullRgba()!);
+
+    sysui.setLocale("zh-CN");
+    step();
+    const zhFrame = new Uint8Array(sysui.copyFullRgba()!);
+    let diffPixels = 0;
+    for (let i = 0; i < enFrame.length; i += 4) {
+      if (enFrame[i] !== zhFrame[i] || enFrame[i + 1] !== zhFrame[i + 1] || enFrame[i + 2] !== zhFrame[i + 2]) {
+        diffPixels++;
+      }
+    }
+    expect(diffPixels).toBeGreaterThan(200);
+
+    // Verify ja-JP and ko-KR render cleanly without crashing
+    for (const loc of ["zh-TW", "ja-JP", "ko-KR"] as const) {
+      sysui.setLocale(loc);
+      step();
+      expect(sysui.copyFullRgba()?.byteLength).toBe(SYSUI_WIDTH * SYSUI_HEIGHT * 4);
+    }
+
+    // Verify live perf metrics & performance overlay toggle
+    expect(sysui.isPerfOverlayEnabled()).toBe(false);
+    sysui.setPerfMetrics({ fps: 60, frameUs: 4200, linearMemKib: 512, frameCount: 120 });
+    sysui.setPerfOverlay(true);
+    step();
+    expect(sysui.isPerfOverlayEnabled()).toBe(true);
+
+    // Verify Wi-Fi and Auto-Sleep setters propagate cleanly
+    sysui.setWifiEnabled(false, false);
+    sysui.setAutoSleep(true, 10);
+    step();
+    expect(sysui.takeDirtyRect()).not.toBeNull();
+  });
 });

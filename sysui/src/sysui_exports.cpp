@@ -57,6 +57,8 @@ enum HostEventType : uint32_t {
     kHostEventCloseStatusLayer = 9U, // arg0 = 0
     kHostEventPowerOff = 10U,        // arg0 = 0
     kHostEventPerfOverlay = 11U,     // arg0 = 0/1
+    kHostEventSetWifi = 12U,         // arg0 = enabled (0/1)
+    kHostEventSetAutoSleep = 13U,    // arg0 = enabled (0/1), arg1 = minutes
 };
 
 struct HostEvent {
@@ -179,6 +181,10 @@ struct SysUiRuntime {
     bool wifi_enabled{true};
     bool wifi_connected{true};
     bool perf_overlay_enabled{false};
+    uint32_t guest_fps{0U};
+    uint32_t guest_frame_us{0U};
+    uint32_t guest_mem_kib{0U};
+    uint32_t guest_frame_count{0U};
     uint8_t auto_sleep_minutes{5U};
     device::IdlePowerAction idle_action{device::IdlePowerAction::kSleep};
     std::array<char, 6U> time_text{'1', '2', ':', '0', '0', '\0'};
@@ -238,12 +244,23 @@ struct SysUiRuntime {
         return m;
     }
 
+    CpuUsageSample BuildCpuSample() const {
+        if (guest_fps == 0U && guest_frame_us == 0U) {
+            return {.total_percent = 2U, .core_count = 2U, .per_core_percent = {2U, 1U}};
+        }
+        const uint8_t guest_core =
+            static_cast<uint8_t>(std::min<uint32_t>(99U, std::max<uint32_t>(1U, (guest_frame_us * 100U) / 16667U)));
+        const uint8_t sys_core = static_cast<uint8_t>(std::min<uint32_t>(45U, 4U + guest_core / 5U));
+        const uint8_t total = static_cast<uint8_t>((static_cast<uint32_t>(sys_core) + guest_core) / 2U);
+        return {.total_percent = total, .core_count = 2U, .per_core_percent = {sys_core, guest_core}};
+    }
+
     StatusLayerModel BuildStatusLayerModel() const {
         StatusLayerModel m{};
         m.idle_power_action = idle_action;
-        m.memory_used_kib = 4200U;
+        m.memory_used_kib = std::min<uint32_t>(32768U, 4200U + guest_mem_kib);
         m.memory_total_kib = 32768U;
-        m.sram_used_kib = 180U;
+        m.sram_used_kib = std::min<uint32_t>(512U, 180U + (guest_fps > 0U ? 36U : 0U));
         m.sram_total_kib = 512U;
         m.storage_used_kib = 7800U;
         m.storage_total_kib = 24576U;
@@ -582,6 +599,11 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
                                        .idle_power_action = idle_action};
                 sys_ui->UpdatePowerManagement(m);
             }
+            if (status_layer_open) {
+                sys_ui->UpdateStatusLayer(BuildStatusLayerModel());
+            }
+            PushHostEvent(kHostEventSetAutoSleep, idle_action != device::IdlePowerAction::kDisabled ? 1U : 0U,
+                          auto_sleep_minutes);
             break;
         }
         case SystemUiActionType::kSetAutoSleepEnabled: {
@@ -591,6 +613,11 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
                                        .idle_power_action = idle_action};
                 sys_ui->UpdatePowerManagement(m);
             }
+            if (status_layer_open) {
+                sys_ui->UpdateStatusLayer(BuildStatusLayerModel());
+            }
+            PushHostEvent(kHostEventSetAutoSleep, idle_action != device::IdlePowerAction::kDisabled ? 1U : 0U,
+                          auto_sleep_minutes);
             break;
         }
         case SystemUiActionType::kOpenStatusLayer: {
@@ -637,8 +664,7 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
         }
         case SystemUiActionType::kTogglePerformanceOverlay: {
             perf_overlay_enabled = !perf_overlay_enabled;
-            CpuUsageSample cpu{.total_percent = 18U, .core_count = 2U, .per_core_percent = {12U, 24U}};
-            sys_ui->UpdatePerformanceOverlay(perf_overlay_enabled, cpu);
+            sys_ui->UpdatePerformanceOverlay(perf_overlay_enabled, BuildCpuSample());
             if (status_layer_open) {
                 sys_ui->UpdateStatusLayer(BuildStatusLayerModel());
             }
@@ -656,6 +682,7 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
             if (active_page == ActivePage::kHall) {
                 sys_ui->UpdateHallStatusBar(BuildStatusBarModel());
             }
+            PushHostEvent(kHostEventSetWifi, wifi_enabled ? 1U : 0U);
             break;
         }
         case SystemUiActionType::kOpenWifiSettings: {
@@ -895,10 +922,87 @@ __attribute__((export_name("mp_sysui_install_language_ttf"))) uint32_t mp_sysui_
     const uint8_t* ttf_bytes, uint32_t len) {
     const bool ok = sysui_sim::InstallLanguageTtf(ttf_bytes, len);
     SysUiRuntime& rt = Rt();
-    if (ok && rt.initialized && rt.active_page == ActivePage::kHall) {
-        rt.ShowHallPage();
+    if (ok && rt.initialized) {
+        if (rt.active_page == ActivePage::kHall) {
+            rt.ShowHallPage();
+        } else if (rt.active_page == ActivePage::kSystemMenu) {
+            rt.ShowSystemMenuPage(false);
+        } else if (rt.display != nullptr) {
+            lv_obj_invalidate(lv_screen_active());
+        }
+        if (rt.status_layer_open) {
+            rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+        }
     }
     return ok ? 1U : 0U;
+}
+
+__attribute__((export_name("mp_sysui_set_perf_metrics"))) void mp_sysui_set_perf_metrics(
+    uint32_t fps, uint32_t frame_us, uint32_t linear_mem_kib, uint32_t frame_count) {
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized) return;
+    rt.guest_fps = fps;
+    rt.guest_frame_us = frame_us;
+    rt.guest_mem_kib = linear_mem_kib;
+    rt.guest_frame_count = frame_count;
+    if (rt.perf_overlay_enabled) {
+        rt.sys_ui->UpdatePerformanceOverlay(true, rt.BuildCpuSample());
+    }
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+    }
+}
+
+__attribute__((export_name("mp_sysui_set_perf_overlay"))) void mp_sysui_set_perf_overlay(uint32_t enabled) {
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized) return;
+    rt.perf_overlay_enabled = enabled != 0U;
+    rt.sys_ui->UpdatePerformanceOverlay(rt.perf_overlay_enabled, rt.BuildCpuSample());
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+    }
+}
+
+__attribute__((export_name("mp_sysui_is_perf_overlay_enabled"))) uint32_t mp_sysui_is_perf_overlay_enabled(void) {
+    return Rt().perf_overlay_enabled ? 1U : 0U;
+}
+
+__attribute__((export_name("mp_sysui_set_wifi_enabled"))) void mp_sysui_set_wifi_enabled(
+    uint32_t enabled, uint32_t connected) {
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized) return;
+    rt.wifi_enabled = enabled != 0U;
+    rt.wifi_connected = connected != 0U;
+    if (rt.active_page == ActivePage::kHall) {
+        rt.sys_ui->UpdateHallStatusBar(rt.BuildStatusBarModel());
+    } else if (rt.active_page == ActivePage::kWifiSettings) {
+        rt.sys_ui->UpdateWifiSettings(rt.BuildWifiSettingsModel());
+    } else if (rt.active_page == ActivePage::kSystemMenu) {
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+    }
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+    }
+}
+
+__attribute__((export_name("mp_sysui_set_auto_sleep"))) void mp_sysui_set_auto_sleep(
+    uint32_t enabled, uint32_t timeout_minutes) {
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized) return;
+    rt.idle_action = enabled != 0U ? device::IdlePowerAction::kSleep : device::IdlePowerAction::kDisabled;
+    if (timeout_minutes > 0U && timeout_minutes <= 60U) {
+        rt.auto_sleep_minutes = static_cast<uint8_t>(timeout_minutes);
+    }
+    if (rt.active_page == ActivePage::kPowerManagement) {
+        PowerManagementModel m{.auto_sleep_timeout_minutes = rt.auto_sleep_minutes,
+                               .idle_power_action = rt.idle_action};
+        rt.sys_ui->UpdatePowerManagement(m);
+    } else if (rt.active_page == ActivePage::kSystemMenu) {
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+    }
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+    }
 }
 
 __attribute__((export_name("mp_sysui_enter_hall"))) void mp_sysui_enter_hall(void) {
