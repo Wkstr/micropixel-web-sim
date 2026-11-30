@@ -45,12 +45,28 @@ interface BuiltinAppCatalogItem {
   packageUrl: string;
 }
 
+const APP_BADGE_META: Record<string, { icon: string; tag: string; accent: string }> = {
+  blocks: { icon: "▦", tag: "Game", accent: "#f59e0b" },
+  snake: { icon: "◈", tag: "Game", accent: "#84cc16" },
+  "jump-jump": { icon: "▲", tag: "Game", accent: "#06b6d4" },
+  "maze-evil": { icon: "⬡", tag: "3D", accent: "#ef4444" },
+  "tomb-explorer": { icon: "❖", tag: "3D", accent: "#a855f7" },
+  "gravity-balls": { icon: "◉", tag: "IMU", accent: "#3b82f6" },
+  tilt: { icon: "◎", tag: "IMU", accent: "#14b8a6" },
+  "sdk-demo": { icon: "✦", tag: "Demo", accent: "#6366f1" },
+  "chinese-demo": { icon: "文", tag: "i18n", accent: "#ec4899" },
+  "font-benchmark": { icon: "Aa", tag: "Bench", accent: "#f97316" },
+  "polygon-benchmark": { icon: "△", tag: "Bench", accent: "#10b981" },
+};
+
 const params = new URLSearchParams(location.search);
 const isEmbed = params.get("embed") === "1";
 if (isEmbed) document.body.classList.add("embed-mode");
 
 let currentBoard: BoardProfile = getBoardProfile(params.get("board") ?? DEFAULT_BOARD_ID);
 let currentPkg: LoadedAppPackage | null = null;
+let currentCatalogId: string | null = null;
+let catalogItems: BuiltinAppCatalogItem[] = [];
 let screenOn = true;
 let brightness = 85;
 let suspended = false;
@@ -83,6 +99,7 @@ root.innerHTML = `
       <option value="ja-JP">ja-JP</option>
       <option value="ko-KR">ko-KR</option>
     </select>
+    <button id="btn-home" title="Stop app and return to launcher">Home</button>
     <button id="btn-suspend">Suspend</button>
     <button id="btn-reset">Reset</button>
     <button id="btn-screenshot">PNG</button>
@@ -116,6 +133,7 @@ const appSelect = document.getElementById("app-select") as HTMLSelectElement;
 const fileApp = document.getElementById("file-app") as HTMLInputElement;
 const fileFont = document.getElementById("file-font") as HTMLInputElement;
 const localeSelect = document.getElementById("locale-select") as HTMLSelectElement;
+const btnHome = document.getElementById("btn-home") as HTMLButtonElement;
 const btnSuspend = document.getElementById("btn-suspend") as HTMLButtonElement;
 const btnReset = document.getElementById("btn-reset") as HTMLButtonElement;
 const btnScreenshot = document.getElementById("btn-screenshot") as HTMLButtonElement;
@@ -146,7 +164,67 @@ const overlayCanvas = document.createElement("canvas");
 overlayCanvas.className = "overlay-canvas";
 const dimLayer = document.createElement("div");
 dimLayer.className = "dim-layer";
+const launcherEl = document.createElement("div");
+launcherEl.className = "app-launcher";
+for (const evName of ["pointerdown", "pointermove", "pointerup", "pointercancel"] as const) {
+  launcherEl.addEventListener(evName, (ev) => ev.stopPropagation());
+}
 const presenter = new CanvasPresenter(mainCanvas, overlayCanvas, dimLayer);
+
+function syncUrlParams(): void {
+  if (location.protocol === "file:") return;
+  const next = new URLSearchParams(location.search);
+  next.set("board", currentBoard.id);
+  if (currentCatalogId) {
+    next.set("app", currentCatalogId);
+  } else {
+    next.delete("app");
+  }
+  const qs = next.toString();
+  const targetUrl = `${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`;
+  history.replaceState(null, "", targetUrl);
+}
+
+function setLauncherVisible(visible: boolean): void {
+  launcherEl.classList.toggle("hidden", !visible);
+}
+
+function renderLauncher(): void {
+  const disp = currentBoard.display;
+  const isCircle = disp?.shape === "circle";
+  const isCompact = disp ? disp.width <= 360 || disp.height <= 360 : false;
+  launcherEl.classList.toggle("circle-layout", Boolean(isCircle));
+  launcherEl.classList.toggle("compact-layout", isCompact);
+
+  launcherEl.innerHTML = `
+    <div class="launcher-header">
+      <div class="launcher-title">MicroPixel</div>
+      <div class="launcher-sub">${escapeHtml(currentBoard.name)} · ${disp ? `${disp.width}×${disp.height}` : "Headless"}</div>
+    </div>
+    <div class="launcher-grid">
+      ${catalogItems
+        .map((item) => {
+          const meta = APP_BADGE_META[item.id] ?? { icon: "◆", tag: "App", accent: "#0f766e" };
+          return `
+            <button class="launcher-card" data-app-id="${escapeHtml(item.id)}" type="button">
+              <span class="launcher-icon" style="--card-accent:${meta.accent}">${meta.icon}</span>
+              <span class="launcher-card-title">${escapeHtml(item.title)}</span>
+              <span class="launcher-card-tag">${meta.tag}</span>
+            </button>
+          `;
+        })
+        .join("")}
+    </div>
+    <div class="launcher-footer">Click an app to launch · Drop .wasm / .mpxsim anywhere</div>
+  `;
+
+  launcherEl.querySelectorAll<HTMLButtonElement>("[data-app-id]").forEach((btn) => {
+    btn.onclick = () => {
+      const item = catalogItems.find((a) => a.id === btn.dataset.appId);
+      if (item) void launchCatalogItem(item);
+    };
+  });
+}
 
 let currentSkin: SkinConfig | null = null;
 let currentViewportEl: HTMLElement | null = null;
@@ -303,7 +381,7 @@ async function renderBoardShell(): Promise<void> {
         viewport.style.top = `${(sy / skin.imageHeight) * 100}%`;
         viewport.style.width = `${(sw / skin.imageWidth) * 100}%`;
         viewport.style.height = `${(sh / skin.imageHeight) * 100}%`;
-        viewport.append(mainCanvas, overlayCanvas, dimLayer);
+        viewport.append(mainCanvas, overlayCanvas, dimLayer, launcherEl);
         bindScreenPointerEvents(viewport);
         deviceShell.appendChild(viewport);
         currentViewportEl = viewport;
@@ -334,6 +412,7 @@ async function renderBoardShell(): Promise<void> {
           deviceShell.appendChild(btn);
         }
         layoutBoardShell();
+        renderLauncher();
         presenter.configure(disp.width, disp.height, disp.safeInset);
         presenter.setBrightness(brightness, screenOn);
         return;
@@ -357,7 +436,7 @@ async function renderBoardShell(): Promise<void> {
   const viewport = document.createElement("div");
   viewport.className = "screen-viewport";
   viewport.style.position = "relative";
-  viewport.append(mainCanvas, overlayCanvas, dimLayer);
+  viewport.append(mainCanvas, overlayCanvas, dimLayer, launcherEl);
   bindScreenPointerEvents(viewport);
   bezel.appendChild(viewport);
   currentViewportEl = viewport;
@@ -391,6 +470,7 @@ async function renderBoardShell(): Promise<void> {
   bezel.appendChild(label);
   deviceShell.appendChild(bezel);
   layoutBoardShell();
+  renderLauncher();
   presenter.configure(disp.width, disp.height, disp.safeInset);
   presenter.setBrightness(brightness, screenOn);
 }
@@ -589,27 +669,22 @@ function escapeHtml(s: string): string {
 }
 
 // ---- Wire Controls ----
-async function loadAndRunUrl(url: string, label: string): Promise<void> {
+async function loadAndRunUrl(url: string, label: string, catalogId: string | null = null): Promise<void> {
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
   currentPkg = loadAppBuffer(bytes, label);
+  currentCatalogId = catalogId;
+  suspended = false;
+  btnSuspend.textContent = "Suspend";
+  btnSuspend.classList.remove("active");
+  setLauncherVisible(false);
+  syncUrlParams();
   await router.launchApp(currentPkg);
 }
 
-boardSelect.onchange = async () => {
-  currentBoard = getBoardProfile(boardSelect.value);
-  router.setBoard(currentBoard);
-  await renderBoardShell();
-  renderPeripheralsPanel();
-  if (currentPkg) await router.launchApp(currentPkg);
-};
-
-appSelect.onchange = async () => {
-  if (!appSelect.value) return;
-  const label = appSelect.options[appSelect.selectedIndex].text;
-  const url = appSelect.value;
-  // Auto-switch to a compatible board for built-in apps with specific display/IMU requirements
+async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
+  const url = item.packageUrl;
   const needsImu = url.includes("gravity-balls") || url.includes("tilt.mpxsim");
   const isFontBench = url.includes("font-benchmark");
   const needsClaw4 =
@@ -627,18 +702,69 @@ appSelect.onchange = async () => {
       level: 2,
       source: "host",
       appId: "",
-      message: `${label} requires ${needsImu ? "IMU" : "a supported display profile"}; auto-switched board to ${currentBoard.name}.`,
+      message: `${item.title} requires ${needsImu ? "IMU" : "a supported display profile"}; auto-switched board to ${currentBoard.name}.`,
     });
     scheduleDevtoolsRender();
   }
-  await loadAndRunUrl(url, label + ".mpxsim");
+  appSelect.value = item.packageUrl;
+  await loadAndRunUrl(item.packageUrl, `${item.id}.mpxsim`, item.id);
+}
+
+function returnHome(): void {
+  router.terminate();
+  currentPkg = null;
+  currentCatalogId = null;
+  suspended = false;
+  btnSuspend.textContent = "Suspend";
+  btnSuspend.classList.remove("active");
+  appSelect.value = "";
+  statusBadge.textContent = "idle";
+  statusBadge.className = "badge";
+  fpsPill.textContent = "0 FPS";
+  renderLauncher();
+  setLauncherVisible(true);
+  syncUrlParams();
+}
+
+boardSelect.onchange = async () => {
+  currentBoard = getBoardProfile(boardSelect.value);
+  router.setBoard(currentBoard);
+  await renderBoardShell();
+  renderPeripheralsPanel();
+  syncUrlParams();
+  if (currentPkg) {
+    setLauncherVisible(false);
+    await router.launchApp(currentPkg);
+  } else {
+    setLauncherVisible(true);
+  }
 };
+
+appSelect.onchange = async () => {
+  if (!appSelect.value) {
+    returnHome();
+    return;
+  }
+  const match = catalogItems.find((a) => a.packageUrl === appSelect.value);
+  if (match) {
+    await launchCatalogItem(match);
+  } else {
+    const label = appSelect.options[appSelect.selectedIndex].text;
+    await loadAndRunUrl(appSelect.value, label + ".mpxsim");
+  }
+};
+
+btnHome.onclick = () => returnHome();
 
 fileApp.onchange = async () => {
   const f = fileApp.files?.[0];
   if (!f) return;
   const bytes = new Uint8Array(await f.arrayBuffer());
   currentPkg = loadAppBuffer(bytes, f.name);
+  currentCatalogId = null;
+  appSelect.value = "";
+  setLauncherVisible(false);
+  syncUrlParams();
   await router.launchApp(currentPkg);
 };
 
@@ -794,6 +920,10 @@ stage.ondrop = async (ev) => {
     return;
   }
   currentPkg = file.name.endsWith(".wasm") ? loadSingleWasm(bytes, file.name) : loadAppBuffer(bytes, file.name);
+  currentCatalogId = null;
+  appSelect.value = "";
+  setLauncherVisible(false);
+  syncUrlParams();
   await router.launchApp(currentPkg);
 };
 
@@ -812,18 +942,19 @@ async function init(): Promise<void> {
     const catResp = await fetch("./artifacts/apps/catalog.json");
     if (catResp.ok) {
       const cat = (await catResp.json()) as { apps: BuiltinAppCatalogItem[] };
+      catalogItems = cat.apps;
       for (const item of cat.apps) {
         const opt = document.createElement("option");
         opt.value = item.packageUrl;
         opt.textContent = item.title;
         appSelect.appendChild(opt);
       }
+      renderLauncher();
       const requestedApp = params.get("app");
       if (requestedApp) {
         const match = cat.apps.find((a) => a.id === requestedApp || a.packageUrl.includes(requestedApp));
         if (match) {
-          appSelect.value = match.packageUrl;
-          await loadAndRunUrl(match.packageUrl, `${match.id}.mpxsim`);
+          await launchCatalogItem(match);
         }
       }
     }
