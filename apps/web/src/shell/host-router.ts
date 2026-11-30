@@ -4,8 +4,7 @@
 // - Enforces 3000ms Watchdog with worker.terminate() kill switch
 // - Pre-decodes PNG/JPEG via createImageBitmap & Ogg Opus via WebAudio decodeAudioData
 // - Enforces 75ms minimum press hold floor for mouse/key taps (prevents firmware debounce drops)
-// - Polls browser Gamepad API, handles IndexedDB KV persistence, ?embed=1 heartbeat,
-//   and optional local control WebSocket bridge for `tools/micropixel --transport sim`.
+// - Polls browser Gamepad API, handles IndexedDB KV persistence, and ?embed=1 activity notifications.
 // - Cleanly structured around kHall <-> kForeground state to drop in Phase 2 SysUI WASM.
 
 import {
@@ -17,9 +16,6 @@ import {
   TouchPhase,
   WORKER_STATE_IDLE,
   WORKER_STATE_RUNNING,
-  parseKeyCode,
-  parseKeyPhase,
-  parseTouchPhase,
   supportsWasmJspi,
   type AbiTraceEntry,
   type AppDiagnostic,
@@ -80,7 +76,6 @@ export class HostRouter {
   private gamepadConnected = false;
   private kvSaveTimer = 0;
   private logHistory: LogEntry[] = [];
-  private controlWs: WebSocket | null = null;
 
   constructor(board: BoardProfile, presenter: CanvasPresenter, callbacks: HostRouterCallbacks) {
     this.currentBoard = board;
@@ -503,102 +498,5 @@ export class HostRouter {
       this.gamepadRaf = requestAnimationFrame(poll);
     };
     this.gamepadRaf = requestAnimationFrame(poll);
-  }
-
-  /** Connects to local `micropixel sim` WS control channel so `--transport sim` CLI can drive the browser tab. */
-  connectLocalControlBridge(onReloadApp: (url: string) => Promise<void>): void {
-    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${location.host}/ws/control`;
-    try {
-      const ws = new WebSocket(wsUrl);
-      this.controlWs = ws;
-      ws.onmessage = async (ev) => {
-        try {
-          const req = JSON.parse(String(ev.data)) as {
-            id?: string;
-            op: string;
-            params?: Record<string, unknown>;
-          };
-          const reply = (ok: boolean, result: unknown) => {
-            if (ws.readyState === WebSocket.OPEN && req.id) {
-              ws.send(JSON.stringify({ id: req.id, ok, result }));
-            }
-          };
-          switch (req.op) {
-            case "reload":
-              if (typeof req.params?.url === "string") {
-                await onReloadApp(req.params.url);
-              }
-              reply(true, { reloaded: true });
-              break;
-            case "device.status":
-              reply(true, this.currentSnapshot ?? { boardId: this.currentBoard.id, lifecycle: "idle" });
-              break;
-            case "app.last_error":
-              reply(true, this.currentSnapshot?.lastAppDiagnostic ?? null);
-              break;
-            case "logs.read": {
-              const after = Number(req.params?.afterSequence ?? 0);
-              const src = String(req.params?.source ?? "all");
-              const entries = this.logHistory.filter(
-                (e) => e.sequence > after && (src === "all" || e.source === src),
-              );
-              reply(true, {
-                appSessionId: this.currentSnapshot?.sessionId ?? "sim-session-1",
-                entries,
-                nextSequence:
-                  entries.length > 0 ? entries[entries.length - 1].sequence : after,
-              });
-              break;
-            }
-            case "screen.capture": {
-              const shot = await this.presenter.capturePngWithHash();
-              const buf = new Uint8Array(await shot.blob.arrayBuffer());
-              let bin = "";
-              for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-              reply(true, {
-                width: shot.width,
-                height: shot.height,
-                sha256: shot.sha256,
-                pngBase64: btoa(bin),
-              });
-              break;
-            }
-            case "input.sequence": {
-              const ops = (req.params?.operations as Array<Record<string, unknown>>) ?? [];
-              for (const op of ops) {
-                const delay = Number(op.delayMs ?? 0);
-                if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-                if (op.type === "touch") {
-                  this.sendCmd({
-                    type: "touch",
-                    phase: parseTouchPhase(String(op.phase)),
-                    id: Number(op.id ?? 0),
-                    x: Number(op.x ?? 0),
-                    y: Number(op.y ?? 0),
-                    pressure: Number(op.pressurePerMille ?? 0),
-                  });
-                } else if (op.type === "key") {
-                  this.sendCmd({
-                    type: "key",
-                    code: parseKeyCode(String(op.code)),
-                    phase: parseKeyPhase(String(op.phase)),
-                    repeatCount: Number(op.repeatCount ?? 0),
-                  });
-                }
-              }
-              reply(true, { executed: ops.length });
-              break;
-            }
-            default:
-              reply(false, { error: "unsupported_command" });
-          }
-        } catch {
-          // Ignore malformed control frames
-        }
-      };
-    } catch {
-      // No local CLI server attached (pure static hosting mode)
-    }
   }
 }
