@@ -22,7 +22,7 @@
 
 | 板型 ID | 设备名称 | 芯片 | 分辨率与格式 | 屏幕形态 / 安全区 | 特征外设 |
 |---|---|---|---|---|---|
-| `reterminal-d1001` *(默认)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | 竖屏，自带 SVG 外壳 | 3 点触控、ES8311 音频、电源键 |
+| `reterminal-d1001` *(默认)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | 竖屏，自带 SVG 外壳 | 3 点触控、LSM6DS3TR-C 6 轴 IMU、ES8311 音频、电池、电源键 |
 | `metalio-claw4` | Metalio-Claw4 | ESP32-P4 | 720×720 (BGR888) | 方形 | 5 点触控、加速度+磁力计、马达、电池、GPIO |
 | `m5stack-tab5` | M5Stack Tab5 | ESP32-P4 | 720×1280 (RGB565) | 竖屏 | 5 点触控、6 轴 IMU、电池、20 路 GPIO |
 | `ksdiy-p4c5` / `ksdiy-p4c5-landscape` | KSDIY ESP32-P4C5 | ESP32-P4 | 480×800 / 800×480 | 竖屏 / 横屏 | 触控、6 轴 IMU、电池 |

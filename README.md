@@ -22,7 +22,7 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 
 | Board ID | Device | MCU | Display | Shape / Safe Inset | Key Peripherals |
 |---|---|---|---|---|---|
-| `reterminal-d1001` *(default)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | Rect, SVG bezel | 3-pt touch, ES8311 audio, power key |
+| `reterminal-d1001` *(default)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | Rect, SVG bezel | 3-pt touch, LSM6DS3TR-C 6-axis IMU, ES8311 audio, battery, power key |
 | `metalio-claw4` | Metalio-Claw4 | ESP32-P4 | 720×720 (BGR888) | Square | 5-pt touch, Accel+Mag, Haptics, Battery, GPIO |
 | `m5stack-tab5` | M5Stack Tab5 | ESP32-P4 | 720×1280 (RGB565) | Portrait | 5-pt touch, 6-axis IMU, Battery, 20× GPIO |
 | `ksdiy-p4c5` / `ksdiy-p4c5-landscape` | KSDIY ESP32-P4C5 | ESP32-P4 | 480×800 / 800×480 | Portrait / Landscape | Touch, 6-axis IMU, Battery |
