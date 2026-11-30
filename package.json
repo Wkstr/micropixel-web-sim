@@ -10,6 +10,7 @@
     "preview": "pnpm --filter @micropixel/web-sim-app preview",
     "serve": "python3 server/sim_bridge.py",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "test:apps": "pnpm --filter @micropixel/cli-headless run test:apps",
     "test:conformance": "pnpm --filter @micropixel/cli-headless run test:conformance",
     "generate": "python3 scripts/generate_abi_ts.py && python3 scripts/generate_board_profiles.py",
@@ -20,8 +21,9 @@
     "sync:conformance": "python3 core/build_builtin_apps.py --conformance"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/node": "^22.15.0",
     "typescript": "^5.8.3",
-    "vitest": "^3.2.4",
-    "@types/node": "^22.15.0"
+    "vitest": "^3.2.4"
   }
 }

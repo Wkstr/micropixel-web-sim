@@ -461,6 +461,9 @@ export class SysUiController {
    */
   handleTouch(phase: number, id: number, x: number, y: number): boolean {
     if (!this.active || !this.bridge) return false;
+    // Sync monotonic clock BEFORE injecting touch so SystemGestureRouter's 600 ms edge-swipe
+    // timeout and 300 ms post-gesture guard never see a stale timestamp after foreground play.
+    this.bridge.tick(performance.now());
     const consumed = this.bridge.injectTouch(phase, id, x, y);
     this.stepAndPresent(false);
     return consumed;

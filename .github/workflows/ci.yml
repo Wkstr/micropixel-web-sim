@@ -37,3 +37,9 @@ jobs:
 
       - name: Run Python bridge & packaging tests
         run: python3 -m unittest tests/test_web_sim.py -v
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium --with-deps
+
+      - name: Run D1001 browser E2E regression (Playwright)
+        run: pnpm run test:e2e
