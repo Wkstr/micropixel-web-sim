@@ -274,7 +274,7 @@ html, body {
 }
 
 .side-panel {
-  width: 300px;
+  width: 344px;
   background: var(--panel);
   border-left: 1px solid var(--border);
   overflow-y: auto;
@@ -600,59 +600,261 @@ body.embed-mode .devtools {
   display: none;
 }
 
-/* ---- Interactive 2D IMU Tilt Pad ---- */
-.imu-pad {
-  position: relative;
-  width: 100%;
-  height: 112px;
-  margin-bottom: 7px;
-  border-radius: 8px;
+/* ---- 3D Interactive IMU Orientation Visualizer (Chrome DevTools Sensors style) ---- */
+.imu-orient-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.imu-orient-head label {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.imu-orient-head select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.imu-orient-body {
+  display: grid;
+  grid-template-columns: 1fr 142px;
+  gap: 10px;
+  align-items: start;
+  margin-bottom: 8px;
+}
+
+.imu-euler-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.imu-euler-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.imu-euler-input {
+  width: 74px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: right;
+  color: var(--text);
+  background: var(--panel);
   border: 1px solid var(--border-strong);
-  background: radial-gradient(circle at 50% 50%, rgba(15, 118, 110, 0.08) 0%, var(--panel) 75%);
-  cursor: crosshair;
+  border-radius: 6px;
+  outline: none;
+}
+
+.imu-euler-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.imu-euler-label {
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.imu-reset-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  border: 1px solid #93c5fd;
+  background: var(--panel);
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.imu-reset-btn:hover {
+  background: #eff6ff;
+  border-color: #60a5fa;
+}
+
+.imu-stage-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.imu-stage {
+  position: relative;
+  width: 142px;
+  height: 142px;
+  border-radius: 8px;
+  border: 1px solid #bae6fd;
+  background: linear-gradient(180deg, #eaf6ff 0%, #eaf6ff 66%, #d5ecfc 66%, #d5ecfc 100%);
+  perspective: 420px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
   touch-action: none;
+  user-select: none;
   overflow: hidden;
 }
 
-.imu-pad-axis-x {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: var(--border);
+.imu-stage:active {
+  cursor: grabbing;
+}
+
+.imu-stage-camera {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-style: preserve-3d;
+  transform: rotateX(-11deg);
   pointer-events: none;
 }
 
-.imu-pad-axis-y {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
+.imu-device-3d {
+  position: relative;
+  width: 62px;
+  height: 98px;
+  transform-style: preserve-3d;
+  will-change: transform;
 }
 
-.imu-puck {
+.imu-face {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.4);
-  transform: translate(-50%, -50%);
-  pointer-events: none;
+  box-sizing: border-box;
+  backface-visibility: hidden;
+}
+
+.imu-face-front {
+  inset: 0;
+  border-radius: 7px;
+  background: #1f242c;
+  border: 1.5px solid #0f172a;
+  padding: 6px 4px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateZ(4px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.imu-face-screen {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  border-radius: 3px;
+  background: linear-gradient(160deg, #e5e7eb 0%, #d1d5db 100%);
+  border: 1px solid #111827;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.imu-axes-svg {
+  width: 44px;
+  height: 44px;
+  opacity: 0.9;
+}
+
+.imu-face-back {
+  inset: 0;
+  border-radius: 7px;
+  background: linear-gradient(150deg, #334155 0%, #1e293b 100%);
+  border: 1.5px solid #0f172a;
+  transform: rotateY(180deg) translateZ(4px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.imu-back-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.imu-back-sub {
+  font-size: 6.5px;
+  color: #94a3b8;
+}
+
+.imu-side-left,
+.imu-side-right {
+  top: 4px;
+  bottom: 4px;
+  width: 8px;
+  left: 27px;
+  background: #111827;
+}
+
+.imu-side-right {
+  transform: rotateY(90deg) translateZ(31px);
+}
+
+.imu-side-right::after {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 2px;
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: #84cc16;
+}
+
+.imu-side-left {
+  transform: rotateY(-90deg) translateZ(31px);
+}
+
+.imu-side-top,
+.imu-side-bottom {
+  left: 4px;
+  right: 4px;
+  height: 8px;
+  top: 45px;
+  background: #111827;
+}
+
+.imu-side-top {
+  transform: rotateX(90deg) translateZ(49px);
+}
+
+.imu-side-bottom {
+  transform: rotateX(-90deg) translateZ(49px);
+}
+
+.imu-stage-hint {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .imu-readout {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted);
-  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  line-height: 1.45;
   margin-bottom: 7px;
 }
 

@@ -21,7 +21,18 @@ import {
 } from "@micropixel/sim-core";
 import { CanvasPresenter } from "./shell/canvas-presenter.js";
 import { HostRouter } from "./shell/host-router.js";
-import { attitudeToAccel, parseImuTrajectory, type ImuSample } from "./shell/imu-trajectory.js";
+import {
+  ORIENTATION_PRESETS,
+  applyStageDrag,
+  eulerToMatrix,
+  matrixToAccel,
+  matrixToCssTransform,
+  matrixToEuler,
+  parseImuTrajectory,
+  relativeGyro,
+  type ImuSample,
+  type Mat3,
+} from "./shell/imu-trajectory.js";
 import { SysUiController, type SysUiCatalogApp } from "./shell/sysui-controller.js";
 import "./ui/styles.css";
 
@@ -693,6 +704,7 @@ async function renderBoardShell(): Promise<void> {
 
 // ---- Render Virtual Peripherals Panel ----
 let imuMotionTimer = 0;
+let emitCurrentImuState: (() => void) | null = null;
 
 function stopImuMotion(): void {
   if (imuMotionTimer !== 0) {
@@ -703,6 +715,7 @@ function stopImuMotion(): void {
 
 function renderPeripheralsPanel(): void {
   stopImuMotion();
+  emitCurrentImuState = null;
   const p = currentBoard.peripherals;
   const imuBadge =
     currentBoard.id === "reterminal-d1001"
@@ -744,25 +757,73 @@ function renderPeripheralsPanel(): void {
     ${
       p.imu
         ? `<div class="card">
-      <h4>IMU / Tilt <span>${imuBadge}</span></h4>
-      <div id="imu-pad" class="imu-pad" title="Drag to tilt device (Roll X / Pitch Y)">
-        <div class="imu-pad-axis-x"></div>
-        <div class="imu-pad-axis-y"></div>
-        <div id="imu-puck" class="imu-puck"></div>
+      <h4>Orientation / IMU <span>${imuBadge}</span></h4>
+      <div class="imu-orient-head">
+        <label for="imu-preset">Orientation</label>
+        <select id="imu-preset">
+          ${ORIENTATION_PRESETS.map((pr) => `<option value="${pr.id}">${pr.label}</option>`).join("")}
+          <option value="custom">Custom</option>
+        </select>
       </div>
-      <div id="imu-readout" class="imu-readout">A: 0.00, 0.00, 9.81 m/s²</div>
-      <div class="row"><span>Pitch</span><input id="imu-pitch" type="range" min="-90" max="90" value="0" /><span id="val-pitch">0°</span></div>
-      <div class="row"><span>Roll</span><input id="imu-roll" type="range" min="-90" max="90" value="0" /><span id="val-roll">0°</span></div>
+      <div class="imu-orient-body">
+        <div class="imu-euler-col">
+          <div class="imu-euler-row">
+            <input id="imu-alpha" class="imu-euler-input" type="number" step="1" value="0" />
+            <span class="imu-euler-label">α (alpha)</span>
+          </div>
+          <div class="imu-euler-row">
+            <input id="imu-beta" class="imu-euler-input" type="number" step="1" value="0" />
+            <span class="imu-euler-label">β (beta)</span>
+          </div>
+          <div class="imu-euler-row">
+            <input id="imu-gamma" class="imu-euler-input" type="number" step="1" value="0" />
+            <span class="imu-euler-label">γ (gamma)</span>
+          </div>
+          <button id="imu-reset" class="imu-reset-btn" type="button">Reset</button>
+        </div>
+        <div class="imu-stage-wrap">
+          <div id="imu-stage" class="imu-stage" title="Drag to rotate in 3D · Shift+drag to roll · Double-click to reset">
+            <div class="imu-stage-camera">
+              <div id="imu-device-3d" class="imu-device-3d">
+                <div class="imu-face imu-face-front">
+                  <div class="imu-face-screen">
+                    <svg class="imu-axes-svg" viewBox="-24 -24 48 48" aria-hidden="true">
+                      <line x1="0" y1="0" x2="17" y2="0" stroke="#ef4444" stroke-width="2" stroke-linecap="round" />
+                      <polygon points="19,0 14,-3 14,3" fill="#ef4444" />
+                      <text x="15" y="10" font-size="8" font-weight="700" fill="#dc2626">X</text>
+                      <line x1="0" y1="0" x2="0" y2="-17" stroke="#16a34a" stroke-width="2" stroke-linecap="round" />
+                      <polygon points="0,-19 -3,-14 3,-14" fill="#16a34a" />
+                      <text x="4" y="-12" font-size="8" font-weight="700" fill="#15803d">Y</text>
+                      <circle cx="0" cy="0" r="3.4" fill="#2563eb" stroke="#ffffff" stroke-width="1" />
+                      <text x="-13" y="11" font-size="7.5" font-weight="700" fill="#1d4ed8">Z</text>
+                    </svg>
+                  </div>
+                </div>
+                <div class="imu-face imu-face-back">
+                  <span class="imu-back-title">D1001</span>
+                  <span class="imu-back-sub">LSM6DS3</span>
+                </div>
+                <div class="imu-face imu-side-left"></div>
+                <div class="imu-face imu-side-right"></div>
+                <div class="imu-face imu-side-top"></div>
+                <div class="imu-face imu-side-bottom"></div>
+              </div>
+            </div>
+          </div>
+          <div class="imu-stage-hint">Drag 3D · Shift+drag roll</div>
+        </div>
+      </div>
+      <div id="imu-readout" class="imu-readout">A:  0.00,  0.00, +9.81 m/s²<br/>G:  0.00,  0.00,  0.00 rad/s</div>
       <div class="btn-grid">
         <button id="imu-fig8" class="btn-sm">Figure-8</button>
         <button id="imu-shake" class="btn-sm">Shake</button>
-        <button id="imu-flat" class="btn-sm">Flat</button>
-      </div>
-      <div class="row" style="margin-top:7px;margin-bottom:0;">
-        <label class="btn-sm" style="flex:1;text-align:center;">
-          Play CSV/JSON
+        <label class="btn-sm" style="text-align:center;">
+          CSV/JSON
           <input id="imu-traj-file" type="file" accept=".csv,.json,.txt" hidden />
         </label>
+      </div>
+      <div class="row" style="margin-top:6px;margin-bottom:0;">
+        <span style="font-size:10.5px;">Frame: +X right, +Y up, +Z out</span>
         <span id="imu-traj-status" class="badge">idle</span>
       </div>
     </div>`
@@ -823,44 +884,72 @@ function renderPeripheralsPanel(): void {
   });
 
   if (p.imu) {
-    const pitchInput = sidePanel.querySelector("#imu-pitch") as HTMLInputElement;
-    const rollInput = sidePanel.querySelector("#imu-roll") as HTMLInputElement;
-    const pitchVal = sidePanel.querySelector("#val-pitch") as HTMLElement;
-    const rollVal = sidePanel.querySelector("#val-roll") as HTMLElement;
-    const pad = sidePanel.querySelector("#imu-pad") as HTMLElement;
-    const puck = sidePanel.querySelector("#imu-puck") as HTMLElement;
+    const presetSelect = sidePanel.querySelector("#imu-preset") as HTMLSelectElement;
+    const alphaInput = sidePanel.querySelector("#imu-alpha") as HTMLInputElement;
+    const betaInput = sidePanel.querySelector("#imu-beta") as HTMLInputElement;
+    const gammaInput = sidePanel.querySelector("#imu-gamma") as HTMLInputElement;
+    const btnResetOrient = sidePanel.querySelector("#imu-reset") as HTMLButtonElement;
+    const stageEl = sidePanel.querySelector("#imu-stage") as HTMLElement;
+    const device3dEl = sidePanel.querySelector("#imu-device-3d") as HTMLElement;
     const readout = sidePanel.querySelector("#imu-readout") as HTMLElement;
     const btnFig8 = sidePanel.querySelector("#imu-fig8") as HTMLButtonElement;
     const trajFile = sidePanel.querySelector("#imu-traj-file") as HTMLInputElement;
     const trajStatus = sidePanel.querySelector("#imu-traj-status") as HTMLElement;
 
-    let lastPitchDeg = 0;
-    let lastRollDeg = 0;
+    let currentMat: Mat3 = eulerToMatrix(0, 0, 0);
     let lastEmitMs = performance.now();
+    let gyroDecayTimer = 0;
 
-    const applyAttitude = (pitchDeg: number, rollDeg: number) => {
-      const clampedPitch = Math.max(-90, Math.min(90, Math.round(pitchDeg)));
-      const clampedRoll = Math.max(-90, Math.min(90, Math.round(rollDeg)));
-      pitchInput.value = String(clampedPitch);
-      rollInput.value = String(clampedRoll);
-      pitchVal.textContent = `${clampedPitch}°`;
-      rollVal.textContent = `${clampedRoll}°`;
-      puck.style.left = `${((clampedRoll + 90) / 180) * 100}%`;
-      puck.style.top = `${((90 - clampedPitch) / 180) * 100}%`;
+    const fmtSigned = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+    const fmtDeg = (v: number) => {
+      const r = Math.round(v * 10) / 10;
+      return Object.is(r, -0) ? "0" : String(r);
+    };
 
+    const renderReadout = (a: [number, number, number], g: [number, number, number]) => {
+      readout.innerHTML = `A: ${fmtSigned(a[0])}, ${fmtSigned(a[1])}, ${fmtSigned(a[2])} m/s²<br/>G: ${fmtSigned(g[0])}, ${fmtSigned(g[1])}, ${fmtSigned(g[2])} rad/s`;
+    };
+
+    const applyMatrix = (
+      nextMat: Mat3,
+      opts?: { presetId?: string; skipInputSync?: HTMLInputElement; zeroGyro?: boolean },
+    ) => {
       const now = performance.now();
       const dtSec = Math.max(0.016, (now - lastEmitMs) / 1000);
-      const gx = (((clampedPitch - lastPitchDeg) * Math.PI) / 180) / dtSec;
-      const gy = (((clampedRoll - lastRollDeg) * Math.PI) / 180) / dtSec;
-      lastPitchDeg = clampedPitch;
-      lastRollDeg = clampedRoll;
+      const gyro: [number, number, number] = opts?.zeroGyro ? [0, 0, 0] : relativeGyro(currentMat, nextMat, dtSec);
+      currentMat = nextMat;
       lastEmitMs = now;
 
-      const [ax, ay, az] = attitudeToAccel(clampedPitch, clampedRoll);
-      readout.textContent = `A: ${ax.toFixed(2)}, ${ay.toFixed(2)}, ${az.toFixed(2)} m/s²`;
-      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+      device3dEl.style.transform = matrixToCssTransform(currentMat);
+
+      const euler = matrixToEuler(currentMat);
+      if (opts?.skipInputSync !== alphaInput) alphaInput.value = fmtDeg(euler.alpha);
+      if (opts?.skipInputSync !== betaInput) betaInput.value = fmtDeg(euler.beta);
+      if (opts?.skipInputSync !== gammaInput) gammaInput.value = fmtDeg(euler.gamma);
+      if (opts?.presetId) {
+        presetSelect.value = opts.presetId;
+      } else {
+        const matched = ORIENTATION_PRESETS.find(
+          (pr) =>
+            Math.abs(pr.alpha - euler.alpha) < 0.6 &&
+            Math.abs(pr.beta - euler.beta) < 0.6 &&
+            Math.abs(pr.gamma - euler.gamma) < 0.6,
+        );
+        presetSelect.value = matched ? matched.id : "custom";
+      }
+
+      const accel = matrixToAccel(currentMat);
+      renderReadout(accel, gyro);
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
       if (p.imu === "6dof") {
-        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [gx, gy, 0, 0] });
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [gyro[0], gyro[1], gyro[2], 0] });
+        clearTimeout(gyroDecayTimer);
+        if (!opts?.zeroGyro && (Math.abs(gyro[0]) > 0.01 || Math.abs(gyro[1]) > 0.01 || Math.abs(gyro[2]) > 0.01)) {
+          gyroDecayTimer = window.setTimeout(() => {
+            renderReadout(matrixToAccel(currentMat), [0, 0, 0]);
+            router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [0, 0, 0, 0] });
+          }, 90);
+        }
       }
     };
 
@@ -871,40 +960,69 @@ function renderPeripheralsPanel(): void {
       trajStatus.className = "badge";
     };
 
-    pitchInput.oninput = () => {
-      stopActiveImuPreset();
-      applyAttitude(Number(pitchInput.value), Number(rollInput.value));
+    // Initialize 3D view at Display up (0, 0, 0) matching tabletop resting state
+    emitCurrentImuState = () => {
+      const accel = matrixToAccel(currentMat);
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
     };
-    rollInput.oninput = () => {
+    applyMatrix(eulerToMatrix(0, 0, 0), { presetId: "display-up", zeroGyro: true });
+
+    presetSelect.onchange = () => {
       stopActiveImuPreset();
-      applyAttitude(Number(pitchInput.value), Number(rollInput.value));
+      const pr = ORIENTATION_PRESETS.find((x) => x.id === presetSelect.value);
+      if (pr) {
+        applyMatrix(eulerToMatrix(pr.alpha, pr.beta, pr.gamma), { presetId: pr.id, zeroGyro: true });
+      }
     };
 
-    let padDragging = false;
-    const updateFromPad = (ev: PointerEvent) => {
-      const rect = pad.getBoundingClientRect();
-      const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
-      const rollDeg = nx * 180 - 90;
-      const pitchDeg = 90 - ny * 180;
-      applyAttitude(pitchDeg, rollDeg);
+    const onEulerInput = (source: HTMLInputElement) => {
+      stopActiveImuPreset();
+      const a = Number(alphaInput.value);
+      const b = Number(betaInput.value);
+      const g = Number(gammaInput.value);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(g)) return;
+      applyMatrix(eulerToMatrix(a, b, g), { skipInputSync: source });
     };
-    pad.onpointerdown = (ev) => {
+    alphaInput.oninput = () => onEulerInput(alphaInput);
+    betaInput.oninput = () => onEulerInput(betaInput);
+    gammaInput.oninput = () => onEulerInput(gammaInput);
+
+    btnResetOrient.onclick = () => {
+      stopActiveImuPreset();
+      const pr = ORIENTATION_PRESETS.find((x) => x.id === presetSelect.value) ?? ORIENTATION_PRESETS[0];
+      applyMatrix(eulerToMatrix(pr.alpha, pr.beta, pr.gamma), { presetId: pr.id, zeroGyro: true });
+    };
+
+    let stageDragging = false;
+    let lastClientX = 0;
+    let lastClientY = 0;
+    stageEl.onpointerdown = (ev) => {
       ev.preventDefault();
       stopActiveImuPreset();
-      pad.setPointerCapture(ev.pointerId);
-      padDragging = true;
-      updateFromPad(ev);
+      stageEl.setPointerCapture(ev.pointerId);
+      stageDragging = true;
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
     };
-    pad.onpointermove = (ev) => {
-      if (padDragging) updateFromPad(ev);
+    stageEl.onpointermove = (ev) => {
+      if (!stageDragging) return;
+      const dx = ev.clientX - lastClientX;
+      const dy = ev.clientY - lastClientY;
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      const sens = 0.014;
+      const nextMat = ev.shiftKey
+        ? applyStageDrag(currentMat, 0, 0, dx * sens)
+        : applyStageDrag(currentMat, -dy * sens, dx * sens, 0);
+      applyMatrix(nextMat);
     };
-    pad.onpointerup = () => {
-      padDragging = false;
+    stageEl.onpointerup = () => {
+      stageDragging = false;
     };
-    pad.onpointercancel = () => {
-      padDragging = false;
+    stageEl.onpointercancel = () => {
+      stageDragging = false;
     };
+    stageEl.ondblclick = () => btnResetOrient.click();
 
     btnFig8.onclick = () => {
       if (btnFig8.classList.contains("active")) {
@@ -915,25 +1033,27 @@ function renderPeripheralsPanel(): void {
       btnFig8.classList.add("active");
       trajStatus.textContent = "figure-8";
       trajStatus.className = "badge ok";
+      const baseEuler = matrixToEuler(currentMat);
       const t0 = performance.now();
       imuMotionTimer = window.setInterval(() => {
         const sec = (performance.now() - t0) / 1000;
-        const roll = Math.sin(sec * 2.1) * 42;
-        const pitch = Math.sin(sec * 4.2) * 28;
-        applyAttitude(pitch, roll);
+        const dGamma = Math.sin(sec * 2.1) * 38;
+        const dBeta = Math.sin(sec * 4.2) * 26;
+        const nextMat = eulerToMatrix(baseEuler.alpha, baseEuler.beta + dBeta, Math.max(-89, Math.min(89, baseEuler.gamma + dGamma)));
+        applyMatrix(nextMat);
       }, 25);
-    };
-
-    (sidePanel.querySelector("#imu-flat") as HTMLButtonElement).onclick = () => {
-      stopActiveImuPreset();
-      applyAttitude(0, 0);
     };
 
     (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
       stopActiveImuPreset();
-      readout.textContent = "A: 18.00, -14.00, 12.00 m/s²";
-      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [18, -14, 12, 0] });
-      window.setTimeout(() => applyAttitude(Number(pitchInput.value), Number(rollInput.value)), 220);
+      const base = matrixToAccel(currentMat);
+      const burst: [number, number, number] = [base[0] + 16, base[1] - 13, base[2] + 9];
+      renderReadout(burst, [2.4, -1.8, 1.5]);
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [burst[0], burst[1], burst[2], 0] });
+      if (p.imu === "6dof") {
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [2.4, -1.8, 1.5, 0] });
+      }
+      window.setTimeout(() => applyMatrix(currentMat, { zeroGyro: true }), 200);
     };
 
     trajFile.onchange = async () => {
@@ -964,9 +1084,9 @@ function renderPeripheralsPanel(): void {
           idx++;
         }
         const s = samples[idx];
-        const [ax, ay, az] = s.accel;
-        readout.textContent = `A: ${ax.toFixed(2)}, ${ay.toFixed(2)}, ${az.toFixed(2)} m/s²`;
-        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+        const g: [number, number, number] = s.gyro ?? [0, 0, 0];
+        renderReadout(s.accel, g);
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [s.accel[0], s.accel[1], s.accel[2], 0] });
         if (s.gyro && p.imu === "6dof") {
           router.sendCmd({
             type: "sensor",
@@ -1113,6 +1233,7 @@ async function loadAndRunUrl(
   router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
+  emitCurrentImuState?.();
 }
 
 async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
@@ -1243,6 +1364,7 @@ fileApp.onchange = async () => {
   router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
+  emitCurrentImuState?.();
 };
 
 fileFont.onchange = async () => {
@@ -1446,6 +1568,7 @@ stage.ondrop = async (ev) => {
   router.setPresenterPaused(false);
   syncUrlParams();
   await router.launchApp(currentPkg);
+  emitCurrentImuState?.();
 };
 
 window.addEventListener("resize", () => scheduleLayoutBoardShell());
