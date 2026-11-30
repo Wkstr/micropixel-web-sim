@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+#ifndef MICROPIXEL_WEB_SIM_SHIM_SDKCONFIG_H
+#define MICROPIXEL_WEB_SIM_SHIM_SDKCONFIG_H
+
+#define CONFIG_LV_USE_TINY_TTF 0
+
+#endif

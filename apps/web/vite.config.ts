@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+import fs from "node:fs";
+import path from "node:path";
+import { defineConfig, type Plugin } from "vite";
+
+const repoRoot = path.resolve(__dirname, "../..");
+const artifactsDir = path.join(repoRoot, "artifacts");
+
+/** Serves micropixel-core.wasm & built-in app bundles during dev, and copies them on build. */
+function micropixelArtifactsPlugin(): Plugin {
+  const sendFile = (res: import("node:http").ServerResponse, filePath: string, contentType: string): boolean => {
+    if (!fs.existsSync(filePath)) return false;
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    fs.createReadStream(filePath).pipe(res);
+    return true;
+  };
+
+  return {
+    name: "micropixel-sim-artifacts",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? "").split("?")[0];
+        if (url === "/artifacts/micropixel-core.wasm") {
+          if (sendFile(res, path.join(artifactsDir, "micropixel-core.wasm"), "application/wasm")) return;
+        }
+        if (url.startsWith("/artifacts/apps/")) {
+          const rel = url.slice("/artifacts/apps/".length);
+          const candidate = path.resolve(artifactsDir, "apps", rel);
+          if (candidate.startsWith(path.join(artifactsDir, "apps"))) {
+            const ct = rel.endsWith(".json")
+              ? "application/json"
+              : rel.endsWith(".wasm")
+                ? "application/wasm"
+                : "application/octet-stream";
+            if (sendFile(res, candidate, ct)) return;
+          }
+        }
+        next();
+      });
+    },
+    closeBundle() {
+      const distArtifacts = path.resolve(__dirname, "dist", "artifacts");
+      fs.mkdirSync(distArtifacts, { recursive: true });
+      const coreSrc = path.join(artifactsDir, "micropixel-core.wasm");
+      if (fs.existsSync(coreSrc)) {
+        fs.copyFileSync(coreSrc, path.join(distArtifacts, "micropixel-core.wasm"));
+      }
+      const appsSrc = path.join(artifactsDir, "apps");
+      if (fs.existsSync(appsSrc)) {
+        fs.cpSync(appsSrc, path.join(distArtifacts, "apps"), { recursive: true });
+      }
+    },
+  };
+}
+
+const isolationHeaders = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+
+export default defineConfig({
+  base: "./",
+  server: {
+    headers: isolationHeaders,
+  },
+  preview: {
+    headers: isolationHeaders,
+  },
+  worker: {
+    format: "es",
+  },
+  plugins: [micropixelArtifactsPlugin()],
+});

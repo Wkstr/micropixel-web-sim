@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Canvas 2D dirty-rect presenter with backlight gamma dimming, dirty-rect heatmap overlay,
+// safe_inset ruler overlay, one-click PNG screenshot + SHA-256, and 60 FPS offscreen MediaRecorder.
+
+export interface DirtyRectOverlay {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  ts: number;
+}
+
+export class CanvasPresenter {
+  readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly overlayCanvas: HTMLCanvasElement;
+  private readonly overlayCtx: CanvasRenderingContext2D;
+  private readonly dimLayer: HTMLElement;
+  private width = 800;
+  private height = 1280;
+  private dirtyHistory: DirtyRectOverlay[] = [];
+  public showDirtyHeatmap = false;
+  public showSafeInset = false;
+  private safeInset = { top: 0, right: 0, bottom: 0, left: 0 };
+
+  // 60 FPS pure-screen MediaRecorder state
+  private recorder: MediaRecorder | null = null;
+  private recordChunks: Blob[] = [];
+  private recordOffscreen: HTMLCanvasElement | null = null;
+  private recordOffscreenCtx: CanvasRenderingContext2D | null = null;
+  private recordRaf = 0;
+
+  constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement, dimLayer: HTMLElement) {
+    this.canvas = canvas;
+    this.overlayCanvas = overlayCanvas;
+    this.dimLayer = dimLayer;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const octx = overlayCanvas.getContext("2d");
+    if (!ctx || !octx) throw new Error("Canvas 2D context unavailable");
+    this.ctx = ctx;
+    this.overlayCtx = octx;
+  }
+
+  configure(width: number, height: number, safeInset: { top: number; right: number; bottom: number; left: number }): void {
+    this.width = width;
+    this.height = height;
+    this.safeInset = safeInset;
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.overlayCanvas.width = width;
+    this.overlayCanvas.height = height;
+    this.ctx.fillStyle = "#000000";
+    this.ctx.fillRect(0, 0, width, height);
+    this.dirtyHistory = [];
+    this.redrawOverlay();
+  }
+
+  setBrightness(percent: number, screenOn = true): void {
+    if (!screenOn || percent <= 0) {
+      this.dimLayer.style.opacity = "1";
+      return;
+    }
+    const norm = Math.max(0, Math.min(100, percent)) / 100;
+    // Matches kode-sim gamma dimming curve
+    const opacity = Math.max(0, Math.min(1, 1 - Math.pow(norm, 0.6)));
+    this.dimLayer.style.opacity = opacity.toFixed(3);
+  }
+
+  presentDirty(x: number, y: number, w: number, h: number, rgba: Uint8Array): void {
+    if (w <= 0 || h <= 0) return;
+    const clamped = new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength);
+    const img = new ImageData(clamped, w, h);
+    this.ctx.putImageData(img, x, y);
+    if (this.showDirtyHeatmap) {
+      this.dirtyHistory.push({ x, y, width: w, height: h, ts: performance.now() });
+      if (this.dirtyHistory.length > 24) this.dirtyHistory.shift();
+    }
+    this.redrawOverlay();
+  }
+
+  redrawOverlay(): void {
+    const ctx = this.overlayCtx;
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    if (this.showSafeInset) {
+      const { top, right, bottom, left } = this.safeInset;
+      if (top || right || bottom || left) {
+        ctx.save();
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = Math.max(2, Math.round(this.width / 250));
+        ctx.setLineDash([8, 6]);
+        ctx.strokeRect(left + 1, top + 1, this.width - left - right - 2, this.height - top - bottom - 2);
+        ctx.restore();
+      }
+    }
+
+    if (this.showDirtyHeatmap) {
+      const now = performance.now();
+      this.dirtyHistory = this.dirtyHistory.filter((d) => now - d.ts < 800);
+      for (const d of this.dirtyHistory) {
+        const age = (now - d.ts) / 800;
+        ctx.save();
+        ctx.strokeStyle = `rgba(244, 63, 94, ${(1 - age) * 0.9})`;
+        ctx.fillStyle = `rgba(244, 63, 94, ${(1 - age) * 0.18})`;
+        ctx.lineWidth = 2;
+        ctx.fillRect(d.x, d.y, d.width, d.height);
+        ctx.strokeRect(d.x + 1, d.y + 1, Math.max(1, d.width - 2), Math.max(1, d.height - 2));
+        ctx.restore();
+      }
+    }
+  }
+
+  async capturePngWithHash(): Promise<{ blob: Blob; sha256: string; width: number; height: number }> {
+    const imgData = this.ctx.getImageData(0, 0, this.width, this.height);
+    const digest = await crypto.subtle.digest("SHA-256", imgData.data);
+    const sha256 = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
+    });
+    return { blob, sha256, width: this.width, height: this.height };
+  }
+
+  isRecording(): boolean {
+    return this.recorder !== null && this.recorder.state === "recording";
+  }
+
+  startRecording(): string {
+    if (this.isRecording()) return "";
+    this.recordOffscreen = document.createElement("canvas");
+    this.recordOffscreen.width = this.width;
+    this.recordOffscreen.height = this.height;
+    this.recordOffscreenCtx = this.recordOffscreen.getContext("2d");
+
+    const stream = this.recordOffscreen.captureStream(60);
+    const candidates = ["video/mp4;codecs=avc1.42001E", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
+    this.recordChunks = [];
+    this.recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 2_500_000 } : undefined);
+    this.recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) this.recordChunks.push(ev.data);
+    };
+    this.recorder.start(250);
+
+    const pump = () => {
+      if (!this.isRecording()) return;
+      this.recordOffscreenCtx?.drawImage(this.canvas, 0, 0);
+      this.recordRaf = requestAnimationFrame(pump);
+    };
+    this.recordRaf = requestAnimationFrame(pump);
+    return mimeType || "video/webm";
+  }
+
+  async stopRecording(): Promise<{ blob: Blob; ext: string } | null> {
+    if (!this.recorder) return null;
+    cancelAnimationFrame(this.recordRaf);
+    const rec = this.recorder;
+    const mime = rec.mimeType || "video/webm";
+    const blob = await new Promise<Blob>((resolve) => {
+      rec.onstop = () => resolve(new Blob(this.recordChunks, { type: mime }));
+      rec.stop();
+    });
+    this.recorder = null;
+    this.recordOffscreen = null;
+    this.recordOffscreenCtx = null;
+    return { blob, ext: mime.includes("mp4") ? "mp4" : "webm" };
+  }
+}

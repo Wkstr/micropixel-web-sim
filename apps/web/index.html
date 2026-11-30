@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MicroPixel Web Simulator</title>
+    <script>
+      // Register COI ServiceWorker on static hosts (e.g. GitHub Pages) that cannot set COOP/COEP headers.
+      // Reloads once after activation so SharedArrayBuffer + Atomics.wait becomes available; falls back to JSPI if blocked.
+      if (
+        !window.crossOriginIsolated &&
+        window.isSecureContext &&
+        "serviceWorker" in navigator &&
+        location.protocol !== "file:"
+      ) {
+        const reloadOnce = () => {
+          try {
+            if (!sessionStorage.getItem("micropixel_coi_reloaded")) {
+              sessionStorage.setItem("micropixel_coi_reloaded", "1");
+              location.reload();
+            }
+          } catch {
+            // Ignore storage errors in restricted contexts
+          }
+        };
+        navigator.serviceWorker
+          .register("./coi-serviceworker.js")
+          .then((reg) => {
+            if (reg.active && !navigator.serviceWorker.controller) {
+              reloadOnce();
+            } else {
+              navigator.serviceWorker.addEventListener("controllerchange", reloadOnce, { once: true });
+            }
+          })
+          .catch(() => {});
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

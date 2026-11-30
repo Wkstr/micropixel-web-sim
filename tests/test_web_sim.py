@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Standalone unit tests for MicroPixel Web Simulator packaging and local COOP/COEP HTTP bridge."""
+
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(REPO_ROOT / "server"))
+
+import build_builtin_apps  # type: ignore[import-not-found]
+import sim_bridge  # type: ignore[import-not-found]
+
+
+class PrebuiltArtifactsTest(unittest.TestCase):
+    def test_prebuilt_core_and_catalog_exist(self) -> None:
+        core_wasm = REPO_ROOT / "artifacts" / "micropixel-core.wasm"
+        catalog_path = REPO_ROOT / "artifacts" / "apps" / "catalog.json"
+        self.assertTrue(core_wasm.is_file(), f"Missing {core_wasm}")
+        self.assertTrue(catalog_path.is_file(), f"Missing {catalog_path}")
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(catalog.get("apps", [])), 1)
+        for item in catalog["apps"]:
+            self.assertTrue(item["packageUrl"].startswith("./artifacts/apps/"))
+            pkg_file = REPO_ROOT / item["packageUrl"].removeprefix("./")
+            self.assertTrue(pkg_file.is_file(), f"Missing packaged app: {pkg_file}")
+
+    def test_board_profiles_flagship_default(self) -> None:
+        data = json.loads(
+            (REPO_ROOT / "packages" / "sim-core" / "src" / "boards" / "board-profiles.generated.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(data["defaultBoardId"], "reterminal-d1001")
+        ids = {b["id"] for b in data["boards"]}
+        for expected in ("reterminal-d1001", "metalio-claw4", "sensecap-watcher", "esp-mosaico"):
+            self.assertIn(expected, ids)
+
+
+class MpxsimPackagingTest(unittest.TestCase):
+    def test_fnv1a32_matches_bundle_builder(self) -> None:
+        self.assertEqual(build_builtin_apps.fnv1a32("launch"), 4055382118)
+
+    def test_package_mpxsim_zip_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "demo"
+            proj.mkdir()
+            (proj / "app.json").write_text(
+                json.dumps(
+                    {
+                        "app_id": "local.demo",
+                        "version": "1.2.3",
+                        "title": "Demo App",
+                        "asset_manifest": "assets.json",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (proj / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            (proj / "assets.json").write_text(
+                json.dumps({"assets": [{"name": "launch", "path": "icon.png", "format": "png"}]}),
+                encoding="utf-8",
+            )
+            fake_wasm = Path(tmp) / "demo.wasm"
+            fake_wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
+            dest = Path(tmp) / "demo.mpxsim"
+
+            info = build_builtin_apps.package_mpxsim(proj, fake_wasm, dest)
+            self.assertEqual(info["appId"], "local.demo")
+            self.assertTrue(dest.is_file())
+            with zipfile.ZipFile(dest, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("manifest.json", names)
+                self.assertIn("app.wasm", names)
+                self.assertIn("assets/icon.png", names)
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                self.assertEqual(manifest["assets"][0]["id"], 4055382118)
+
+
+class SimBridgeHttpTest(unittest.TestCase):
+    def test_coop_coep_headers_and_control_client_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            static_dir = Path(tmp) / "dist"
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+            server = sim_bridge.SimServer(host="127.0.0.1", port=0, board="reterminal-d1001", static_root=static_dir)
+            thread = threading.Thread(target=server.httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with urllib.request.urlopen(f"{server.url}/index.html", timeout=5) as resp:
+                    self.assertEqual(resp.headers.get("Cross-Origin-Opener-Policy"), "same-origin")
+                    self.assertEqual(resp.headers.get("Cross-Origin-Embedder-Policy"), "require-corp")
+
+                fake_png = b"\x89PNG\r\n\x1a\nTEST"
+                server.state.update_telemetry(
+                    {
+                        "snapshot": {
+                            "protocolVersion": 1,
+                            "sessionId": 42,
+                            "boardId": "reterminal-d1001",
+                            "activeAppId": "micropixel.snake",
+                            "lifecycle": "running",
+                            "generation": 3,
+                            "uptimeMs": 1234,
+                            "lastAppDiagnostic": {"code": "none", "detail": "ok"},
+                        },
+                        "logs": [{"sequence": 1, "source": "app", "level": 1, "message": "hello sim"}],
+                        "screenshotPngBase64": base64.b64encode(fake_png).decode("ascii"),
+                        "width": 800,
+                        "height": 1280,
+                    }
+                )
+
+                client = sim_bridge.SimControlClient(base_url=server.url, timeout=5)
+                status = client.device_status()
+                self.assertEqual(status["boardId"], "reterminal-d1001")
+                self.assertEqual(status["activeAppId"], "micropixel.snake")
+                self.assertEqual(status["transport"], "sim")
+
+                err = client.last_app_error()
+                self.assertEqual(err["error"]["code"], "none")
+
+                logs = client.read_logs(after_sequence=0, source="app")
+                self.assertEqual(len(logs["entries"]), 1)
+                self.assertEqual(logs["entries"][0]["message"], "hello sim")
+            finally:
+                server.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+// Node.js headless Scenario Runner & CLI.
+
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  AppClock,
+  CoreWasmBridge,
+  DEFAULT_BOARD_ID,
+  HeadlessWaitChannel,
+  ManualClockSource,
+  MicroPixelHost,
+  PixelFormat,
+  ScenarioDriver,
+  getBoardProfile,
+  loadAppBuffer,
+  type LoadedAppPackage,
+  type ScenarioSpec,
+  type ScenarioVerdict,
+} from "@micropixel/sim-core";
+import { decodePngToBgra, encodeRgbaToPng } from "./png-encoder.js";
+
+function sha256Hex(data: Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function scaleBgra(src: Uint8Array, srcW: number, srcH: number, dstW: number, dstH: number): Uint8Array {
+  if (srcW === dstW && srcH === dstH) return src;
+  const dst = new Uint8Array(dstW * dstH * 4);
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.floor((y * srcH) / dstH);
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.floor((x * srcW) / dstW);
+      const si = (sy * srcW + sx) * 4;
+      const di = (y * dstW + x) * 4;
+      dst[di] = src[si];
+      dst[di + 1] = src[si + 1];
+      dst[di + 2] = src[si + 2];
+      dst[di + 3] = src[si + 3];
+    }
+  }
+  return dst;
+}
+
+export async function runHeadlessScenario(options: {
+  coreWasmBytes: Uint8Array;
+  pkg: LoadedAppPackage;
+  spec: ScenarioSpec;
+  outDir?: string;
+}): Promise<ScenarioVerdict> {
+  const board = getBoardProfile(options.spec.board ?? DEFAULT_BOARD_ID);
+  const core = CoreWasmBridge.instantiate(options.coreWasmBytes);
+  const manualClock = new ManualClockSource();
+  const clock = new AppClock(manualClock);
+  const driver = new ScenarioDriver(options.spec, manualClock, sha256Hex);
+
+  let hostRef: MicroPixelHost | null = null;
+  const waitChannel = new HeadlessWaitChannel(
+    (timeoutUs) => driver.step(hostRef!, timeoutUs),
+    () => driver.poll(hostRef!),
+  );
+
+  const host = new MicroPixelHost({
+    board,
+    core,
+    waitChannel,
+    clock,
+    locale: options.spec.locale ?? "en",
+    launchArguments: options.spec.launchArguments ?? [],
+    deterministicSeed: options.spec.deterministicSeed ?? 0x1337c0de,
+    onFrame() {
+      // Simulate realistic 0.5ms frame compositing cost so benchmarks never divide by zero
+      manualClock.advanceUs(500n);
+    },
+    decodeImage(asset, scaleNum, scaleDen) {
+      if (asset.format === "png") {
+        const decoded = decodePngToBgra(asset.bytes);
+        if (!decoded) return null;
+        const dstW = Math.max(1, Math.round((decoded.width * scaleNum) / scaleDen));
+        const dstH = Math.max(1, Math.round((decoded.height * scaleNum) / scaleDen));
+        return {
+          width: dstW,
+          height: dstH,
+          pixelFormat: PixelFormat.MICROPIXEL_PIXEL_FORMAT_BGRA8888,
+          pixels: scaleBgra(decoded.bgra, decoded.width, decoded.height, dstW, dstH),
+        };
+      }
+      return null;
+    },
+  });
+  hostRef = host;
+
+  const { exitCode, diagnostic } = await host.runApp(options.pkg);
+  const snap = host.getSnapshot();
+  const failures = [...driver.failures];
+
+  if (options.spec.expectExitCode !== undefined && options.spec.expectExitCode !== null) {
+    if (exitCode !== options.spec.expectExitCode) {
+      failures.push(
+        `Expected exit code ${options.spec.expectExitCode}, got ${exitCode}${diagnostic ? ` (${diagnostic.code}: ${diagnostic.detail})` : ""}`,
+      );
+    }
+  }
+  if (options.spec.expectMinFrames !== undefined && snap.graphics.frameCount < options.spec.expectMinFrames) {
+    failures.push(`Expected at least ${options.spec.expectMinFrames} frames, got ${snap.graphics.frameCount}`);
+  }
+
+  if (options.outDir) {
+    fs.mkdirSync(options.outDir, { recursive: true });
+    for (const cap of driver.captures) {
+      const png = encodeRgbaToPng(cap.rgba, cap.width, cap.height);
+      fs.writeFileSync(path.join(options.outDir, `${cap.id}.png`), png);
+    }
+    const logLines = host.logs.all().map((e) => JSON.stringify(e)).join("\n");
+    fs.writeFileSync(path.join(options.outDir, "logs.jsonl"), logLines + (logLines ? "\n" : ""), "utf-8");
+  }
+
+  const verdict: ScenarioVerdict = {
+    passed: failures.length === 0,
+    scenarioName: options.spec.name ?? options.pkg.appId,
+    boardId: board.id,
+    appId: options.pkg.appId,
+    exitCode,
+    frameCount: snap.graphics.frameCount,
+    failures,
+    captures: driver.captures.map((c) => ({ id: c.id, width: c.width, height: c.height, sha256: c.sha256 })),
+    logCount: host.logs.all().length,
+  };
+
+  if (options.outDir) {
+    fs.writeFileSync(path.join(options.outDir, "verdict.json"), JSON.stringify(verdict, null, 2) + "\n", "utf-8");
+  }
+  return verdict;
+}
+
+// Standalone CLI entry when invoked directly
+if (process.argv[1] && import.meta.url.endsWith(path.basename(process.argv[1]))) {
+  const args = process.argv.slice(2);
+  const getArg = (flag: string): string | undefined => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 ? args[idx + 1] : undefined;
+  };
+  const appPath = getArg("--app");
+  const scenarioPath = getArg("--scenario");
+  const outDir = getArg("--out");
+  const board = getArg("--board");
+  const corePath =
+    getArg("--core") ??
+    path.resolve(import.meta.dirname, "../../../artifacts/micropixel-core.wasm");
+
+  if (!appPath) {
+    console.error("Usage: node run-scenario.js --app <file.wasm|file.mpxsim> [--board <id>] [--scenario <file.json>] [--out <dir>]");
+    process.exit(2);
+  }
+  const coreBytes = new Uint8Array(fs.readFileSync(corePath));
+  const pkg = loadAppBuffer(new Uint8Array(fs.readFileSync(appPath)), path.basename(appPath));
+  const spec: ScenarioSpec = scenarioPath
+    ? (JSON.parse(fs.readFileSync(scenarioPath, "utf-8")) as ScenarioSpec)
+    : {
+        name: path.basename(appPath),
+        board: board ?? DEFAULT_BOARD_ID,
+        operations: [
+          { type: "wait", delayMs: 250 },
+          { type: "screenshot", id: "initial", delayMs: 50 },
+          { type: "stop", delayMs: 50 },
+        ],
+        expectExitCode: 0,
+      };
+  if (board) spec.board = board;
+
+  const verdict = await runHeadlessScenario({ coreWasmBytes: coreBytes, pkg, spec, outDir });
+  console.log(JSON.stringify(verdict, null, 2));
+  process.exit(verdict.passed ? 0 : 1);
+}

@@ -1,0 +1,18 @@
+{
+  "boardId": "reterminal-d1001",
+  "name": "Seeed reTerminal D1001 (8\" 800×1280)",
+  "image": "./skins/reterminal-d1001.svg",
+  "imageWidth": 1020,
+  "imageHeight": 1472,
+  "screenRect": [118, 96, 800, 1280],
+  "screenRadiusPx": 4,
+  "hotspots": [
+    {
+      "id": "power_key",
+      "kind": "power",
+      "label": "Green Power Key — 短按息屏/亮屏，长按 1s 电源/重启",
+      "rect": [2, 342, 26, 96],
+      "longPressMs": 1000
+    }
+  ]
+}

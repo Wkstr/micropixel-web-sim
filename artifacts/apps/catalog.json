@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "apps": [
+    {
+      "id": "blocks",
+      "appId": "micropixel.blocks",
+      "title": "Juicy Blocks",
+      "version": "0.1.2",
+      "packageUrl": "./artifacts/apps/blocks.mpxsim",
+      "sizeBytes": 703086
+    },
+    {
+      "id": "chinese-demo",
+      "appId": "micropixel.chinese-demo",
+      "title": "Multilingual Demo",
+      "version": "0.2.0",
+      "packageUrl": "./artifacts/apps/chinese-demo.mpxsim",
+      "sizeBytes": 332073
+    },
+    {
+      "id": "font-benchmark",
+      "appId": "micropixel.font-benchmark",
+      "title": "Font Benchmark",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/apps/font-benchmark.mpxsim",
+      "sizeBytes": 422361
+    },
+    {
+      "id": "gravity-balls",
+      "appId": "micropixel.gravity-balls",
+      "title": "Gravity Balls",
+      "version": "0.1.2",
+      "packageUrl": "./artifacts/apps/gravity-balls.mpxsim",
+      "sizeBytes": 475431
+    },
+    {
+      "id": "jump-jump",
+      "appId": "micropixel.jump-jump",
+      "title": "Jump Jump",
+      "version": "0.1.10",
+      "packageUrl": "./artifacts/apps/jump-jump.mpxsim",
+      "sizeBytes": 578015
+    },
+    {
+      "id": "maze-evil",
+      "appId": "micropixel.maze-break",
+      "title": "Maze Evil",
+      "version": "0.1.5",
+      "packageUrl": "./artifacts/apps/maze-evil.mpxsim",
+      "sizeBytes": 852122
+    },
+    {
+      "id": "polygon-benchmark",
+      "appId": "micropixel.polygon-benchmark",
+      "title": "Polygon Benchmark",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/apps/polygon-benchmark.mpxsim",
+      "sizeBytes": 310334
+    },
+    {
+      "id": "sdk-demo",
+      "appId": "micropixel.demo",
+      "title": "SDK Demo",
+      "version": "0.1.1",
+      "packageUrl": "./artifacts/apps/sdk-demo.mpxsim",
+      "sizeBytes": 1333864
+    },
+    {
+      "id": "snake",
+      "appId": "micropixel.snake",
+      "title": "Juicy Snake",
+      "version": "0.1.1",
+      "packageUrl": "./artifacts/apps/snake.mpxsim",
+      "sizeBytes": 998110
+    },
+    {
+      "id": "tilt",
+      "appId": "micropixel.tilt",
+      "title": "Juicy Tilt",
+      "version": "0.1.1",
+      "packageUrl": "./artifacts/apps/tilt.mpxsim",
+      "sizeBytes": 1103973
+    },
+    {
+      "id": "tomb-explorer",
+      "appId": "micropixel.tomb-explorer",
+      "title": "Tomb Explorer",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/apps/tomb-explorer.mpxsim",
+      "sizeBytes": 620656
+    }
+  ]
+}

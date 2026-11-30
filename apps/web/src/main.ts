@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: Apache-2.0
+// MicroPixel Web Simulator main entrypoint (frameworkless TypeScript + DOM).
+
+import {
+  DEFAULT_BOARD_ID,
+  KeyCode,
+  KeyPhase,
+  SensorKind,
+  TouchPhase,
+  getBoardProfile,
+  listBoardProfiles,
+  loadAppBuffer,
+  loadSingleWasm,
+  type AbiTraceEntry,
+  type AppDiagnostic,
+  type BoardProfile,
+  type HostSnapshot,
+  type LoadedAppPackage,
+  type LogEntry,
+} from "@micropixel/sim-core";
+import { CanvasPresenter } from "./shell/canvas-presenter.js";
+import { HostRouter } from "./shell/host-router.js";
+import "./ui/styles.css";
+
+interface SkinConfig {
+  boardId: string;
+  name: string;
+  image: string;
+  imageWidth: number;
+  imageHeight: number;
+  screenRect: [number, number, number, number];
+  screenRadiusPx: number;
+  hotspots: Array<{
+    id: string;
+    kind: string;
+    label: string;
+    rect: [number, number, number, number];
+    longPressMs?: number;
+  }>;
+}
+
+interface BuiltinAppCatalogItem {
+  id: string;
+  title: string;
+  packageUrl: string;
+}
+
+const params = new URLSearchParams(location.search);
+const isEmbed = params.get("embed") === "1";
+if (isEmbed) document.body.classList.add("embed-mode");
+
+let currentBoard: BoardProfile = getBoardProfile(params.get("board") ?? DEFAULT_BOARD_ID);
+let currentPkg: LoadedAppPackage | null = null;
+let screenOn = true;
+let brightness = 85;
+let suspended = false;
+let devtoolsCollapsed = true;
+let activeTab: "console" | "trace" | "graphics" | "quotas" = "console";
+let logFilterSource: "all" | "host" | "app" = "all";
+const logs: LogEntry[] = [];
+const traces: AbiTraceEntry[] = [];
+let latestSnapshot: HostSnapshot | null = null;
+let latestGpio: Array<{ lineNumber: number; mode: number; value: number; pwmDuty: number }> = [];
+
+const root = document.getElementById("app")!;
+root.innerHTML = `
+  <header class="toolbar">
+    <span class="brand">MicroPixel Sim</span>
+    <select id="board-select" title="Board Profile"></select>
+    <select id="app-select" title="Built-in Apps"><option value="">-- Built-in Apps --</option></select>
+    <label class="btn" title="Open .wasm or .mpxsim">
+      Open App
+      <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip" hidden />
+    </label>
+    <label class="btn" title="Load optional CJK .ttf/.cbin font pack">
+      CJK Font
+      <input id="file-font" type="file" accept=".ttf,.cbin" hidden />
+    </label>
+    <select id="locale-select" title="System Locale">
+      <option value="en">en</option>
+      <option value="zh-CN">zh-CN</option>
+      <option value="zh-TW">zh-TW</option>
+      <option value="ja-JP">ja-JP</option>
+      <option value="ko-KR">ko-KR</option>
+    </select>
+    <button id="btn-suspend">Suspend</button>
+    <button id="btn-reset">Reset</button>
+    <button id="btn-screenshot">PNG</button>
+    <button id="btn-record">Rec 60fps</button>
+    <button id="btn-mute">Mute</button>
+    <button id="btn-peripherals" class="active">Peripherals</button>
+    <span id="mode-badge" class="badge">init</span>
+    <span id="status-badge" class="badge">idle</span>
+  </header>
+  <main class="workspace">
+    <section id="stage" class="stage">
+      <div id="device-shell" class="device-shell"></div>
+    </section>
+    <aside id="side-panel" class="side-panel"></aside>
+  </main>
+  <section id="devtools" class="devtools collapsed">
+    <div class="devtools-header">
+      <button id="btn-devtools-toggle" class="btn-sm">▲ DevTools</button>
+      <button class="tab active" data-tab="console">Console</button>
+      <button class="tab" data-tab="trace">ABI Trace</button>
+      <button class="tab" data-tab="graphics">Graphics & Perf</button>
+      <button class="tab" data-tab="quotas">Quotas & Diag</button>
+      <span id="fps-pill" class="badge" style="margin-left:auto;">0 FPS</span>
+    </div>
+    <div id="devtools-body" class="devtools-body"></div>
+  </section>
+`;
+
+const boardSelect = document.getElementById("board-select") as HTMLSelectElement;
+const appSelect = document.getElementById("app-select") as HTMLSelectElement;
+const fileApp = document.getElementById("file-app") as HTMLInputElement;
+const fileFont = document.getElementById("file-font") as HTMLInputElement;
+const localeSelect = document.getElementById("locale-select") as HTMLSelectElement;
+const btnSuspend = document.getElementById("btn-suspend") as HTMLButtonElement;
+const btnReset = document.getElementById("btn-reset") as HTMLButtonElement;
+const btnScreenshot = document.getElementById("btn-screenshot") as HTMLButtonElement;
+const btnRecord = document.getElementById("btn-record") as HTMLButtonElement;
+const btnMute = document.getElementById("btn-mute") as HTMLButtonElement;
+const btnPeripherals = document.getElementById("btn-peripherals") as HTMLButtonElement;
+const modeBadge = document.getElementById("mode-badge") as HTMLSpanElement;
+const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
+const stage = document.getElementById("stage") as HTMLElement;
+const deviceShell = document.getElementById("device-shell") as HTMLElement;
+const sidePanel = document.getElementById("side-panel") as HTMLElement;
+const devtools = document.getElementById("devtools") as HTMLElement;
+const devtoolsBody = document.getElementById("devtools-body") as HTMLElement;
+const btnDevtoolsToggle = document.getElementById("btn-devtools-toggle") as HTMLButtonElement;
+const fpsPill = document.getElementById("fps-pill") as HTMLSpanElement;
+
+for (const b of listBoardProfiles()) {
+  if (!b.display) continue;
+  const opt = document.createElement("option");
+  opt.value = b.id;
+  opt.textContent = `${b.name} (${b.display.width}×${b.display.height})`;
+  if (b.id === currentBoard.id) opt.selected = true;
+  boardSelect.appendChild(opt);
+}
+
+const mainCanvas = document.createElement("canvas");
+const overlayCanvas = document.createElement("canvas");
+overlayCanvas.className = "overlay-canvas";
+const dimLayer = document.createElement("div");
+dimLayer.className = "dim-layer";
+const presenter = new CanvasPresenter(mainCanvas, overlayCanvas, dimLayer);
+
+let currentSkin: SkinConfig | null = null;
+let currentViewportEl: HTMLElement | null = null;
+let devtoolsRenderTimer = 0;
+let devtoolsRenderPending = false;
+let layoutRaf = 0;
+
+function scheduleDevtoolsRender(): void {
+  if (devtoolsCollapsed) return;
+  devtoolsRenderPending = true;
+  if (devtoolsRenderTimer !== 0) return;
+  devtoolsRenderTimer = window.setTimeout(() => {
+    devtoolsRenderTimer = 0;
+    if (devtoolsRenderPending && !devtoolsCollapsed) {
+      devtoolsRenderPending = false;
+      renderDevtools();
+    }
+  }, 100);
+}
+
+function scheduleLayoutBoardShell(): void {
+  if (layoutRaf !== 0) return;
+  layoutRaf = requestAnimationFrame(() => {
+    layoutRaf = 0;
+    layoutBoardShell();
+  });
+}
+
+function layoutBoardShell(): void {
+  const disp = currentBoard.display;
+  if (!disp) return;
+  const availW = Math.max(180, stage.clientWidth - 44);
+  const availH = Math.max(180, stage.clientHeight - 44);
+
+  if (currentSkin && currentViewportEl) {
+    const scale = Math.min(availW / currentSkin.imageWidth, availH / currentSkin.imageHeight, 1);
+    deviceShell.style.width = `${Math.round(currentSkin.imageWidth * scale)}px`;
+    deviceShell.style.height = `${Math.round(currentSkin.imageHeight * scale)}px`;
+    currentViewportEl.style.borderRadius = `${Math.round(currentSkin.screenRadiusPx * scale)}px`;
+    return;
+  }
+  if (currentViewportEl) {
+    const scale = Math.min((availW - 44) / disp.width, (availH - 80) / disp.height, 1.5);
+    currentViewportEl.style.width = `${Math.round(disp.width * scale)}px`;
+    currentViewportEl.style.height = `${Math.round(disp.height * scale)}px`;
+    currentViewportEl.style.borderRadius =
+      disp.shape === "circle" ? "50%" : `${Math.round(disp.cornerRadiusPx * scale)}px`;
+  }
+}
+
+const router = new HostRouter(currentBoard, presenter, {
+  onModeDetected(mode) {
+    modeBadge.textContent = mode === "sab" ? "SAB + Atomics" : mode === "jspi" ? "JSPI Fallback" : "Unsupported";
+    modeBadge.className = `badge ${mode === "sab" ? "ok" : mode === "jspi" ? "warn" : "err"}`;
+  },
+  onSnapshot(snap, gpio) {
+    latestSnapshot = snap;
+    latestGpio = gpio;
+    statusBadge.textContent = snap.lifecycle;
+    statusBadge.className = `badge ${snap.lifecycle === "running" ? "ok" : snap.lifecycle === "failed" ? "err" : ""}`;
+    fpsPill.textContent = `${snap.graphics.fps} FPS · ${snap.graphics.frameCount}f`;
+    if (!devtoolsCollapsed && (activeTab === "graphics" || activeTab === "quotas")) {
+      scheduleDevtoolsRender();
+    }
+  },
+  onLog(entry) {
+    logs.push(entry);
+    if (logs.length > 1500) logs.shift();
+    if (!devtoolsCollapsed && activeTab === "console") scheduleDevtoolsRender();
+  },
+  onTrace(entries) {
+    traces.push(...entries);
+    if (traces.length > 600) traces.splice(0, traces.length - 600);
+    if (!devtoolsCollapsed && activeTab === "trace") scheduleDevtoolsRender();
+  },
+  onHaptics(strengthPerMille, durationMs) {
+    const px = Math.max(1, (strengthPerMille / 1000) * 4);
+    deviceShell.style.setProperty("--amp", `${px.toFixed(1)}px`);
+    deviceShell.classList.add("shaking");
+    if (navigator.vibrate) navigator.vibrate(durationMs);
+    window.setTimeout(() => deviceShell.classList.remove("shaking"), durationMs);
+  },
+  onExit(exitCode, diagnostic: AppDiagnostic | null) {
+    if (diagnostic) {
+      statusBadge.textContent = `err: ${diagnostic.code}`;
+      statusBadge.className = "badge err";
+    } else {
+      statusBadge.textContent = `exit ${exitCode}`;
+      statusBadge.className = "badge";
+    }
+    scheduleDevtoolsRender();
+  },
+});
+
+// ---- Pointer -> Touch coordinate mapping ----
+function bindScreenPointerEvents(viewport: HTMLElement): void {
+  const toLogical = (ev: PointerEvent) => {
+    const rect = viewport.getBoundingClientRect();
+    const disp = currentBoard.display!;
+    const x = Math.max(0, Math.min(disp.width - 1, Math.round(((ev.clientX - rect.left) / rect.width) * disp.width)));
+    const y = Math.max(0, Math.min(disp.height - 1, Math.round(((ev.clientY - rect.top) / rect.height) * disp.height)));
+    const pressure = ev.pressure > 0 ? Math.round(ev.pressure * 1000) : 500;
+    return { x, y, pressure };
+  };
+  const activePointers = new Set<number>();
+
+  viewport.onpointerdown = (ev) => {
+    ev.preventDefault();
+    viewport.setPointerCapture(ev.pointerId);
+    activePointers.add(ev.pointerId);
+    const { x, y, pressure } = toLogical(ev);
+    router.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, ev.pointerId, x, y, pressure);
+  };
+  viewport.onpointermove = (ev) => {
+    if (!activePointers.has(ev.pointerId)) return;
+    const { x, y, pressure } = toLogical(ev);
+    router.injectTouch(TouchPhase.MICROPIXEL_TOUCH_MOVE, ev.pointerId, x, y, pressure);
+  };
+  const finish = (ev: PointerEvent, phase: number) => {
+    if (!activePointers.has(ev.pointerId)) return;
+    activePointers.delete(ev.pointerId);
+    const { x, y } = toLogical(ev);
+    router.injectTouch(phase, ev.pointerId, x, y, 0);
+  };
+  viewport.onpointerup = (ev) => finish(ev, TouchPhase.MICROPIXEL_TOUCH_UP);
+  viewport.onpointercancel = (ev) => finish(ev, TouchPhase.MICROPIXEL_TOUCH_CANCEL);
+}
+
+// ---- Render Board Shell (ONLY on init or board switch — never clears running Canvas on resize/DevTools toggle) ----
+async function renderBoardShell(): Promise<void> {
+  const disp = currentBoard.display;
+  if (!disp) return;
+  deviceShell.innerHTML = "";
+  currentSkin = null;
+  currentViewportEl = null;
+
+  if (currentBoard.skin) {
+    try {
+      const resp = await fetch(`./${currentBoard.skin}`);
+      if (resp.ok) {
+        const skin = (await resp.json()) as SkinConfig;
+        currentSkin = skin;
+
+        const img = document.createElement("img");
+        img.src = skin.image;
+        img.alt = skin.name;
+        img.className = "skin-img";
+        deviceShell.appendChild(img);
+
+        const [sx, sy, sw, sh] = skin.screenRect;
+        const viewport = document.createElement("div");
+        viewport.className = "screen-viewport";
+        viewport.style.left = `${(sx / skin.imageWidth) * 100}%`;
+        viewport.style.top = `${(sy / skin.imageHeight) * 100}%`;
+        viewport.style.width = `${(sw / skin.imageWidth) * 100}%`;
+        viewport.style.height = `${(sh / skin.imageHeight) * 100}%`;
+        viewport.append(mainCanvas, overlayCanvas, dimLayer);
+        bindScreenPointerEvents(viewport);
+        deviceShell.appendChild(viewport);
+        currentViewportEl = viewport;
+
+        for (const hs of skin.hotspots) {
+          const btn = document.createElement("button");
+          btn.className = "hotspot-btn";
+          btn.title = hs.label;
+          btn.style.left = `${(hs.rect[0] / skin.imageWidth) * 100}%`;
+          btn.style.top = `${(hs.rect[1] / skin.imageHeight) * 100}%`;
+          btn.style.width = `${(hs.rect[2] / skin.imageWidth) * 100}%`;
+          btn.style.height = `${(hs.rect[3] / skin.imageHeight) * 100}%`;
+          let downAt = 0;
+          let longTimer = 0;
+          btn.onpointerdown = () => {
+            downAt = performance.now();
+            longTimer = window.setTimeout(() => {
+              if (currentPkg) void router.launchApp(currentPkg);
+            }, hs.longPressMs ?? 1000);
+          };
+          btn.onpointerup = () => {
+            clearTimeout(longTimer);
+            if (performance.now() - downAt < (hs.longPressMs ?? 1000)) {
+              screenOn = !screenOn;
+              presenter.setBrightness(brightness, screenOn);
+            }
+          };
+          deviceShell.appendChild(btn);
+        }
+        layoutBoardShell();
+        presenter.configure(disp.width, disp.height, disp.safeInset);
+        presenter.setBrightness(brightness, screenOn);
+        return;
+      }
+    } catch {
+      // Fallback to generic bezel below
+    }
+  }
+
+  // Generic data-driven CSS bezel for all other boards (including Watcher circle & Mosaico rounded)
+  deviceShell.style.width = "auto";
+  deviceShell.style.height = "auto";
+
+  const bezel = document.createElement("div");
+  bezel.className = "generic-bezel";
+  if (disp.shape === "circle") {
+    bezel.style.borderRadius = "50%";
+    bezel.style.padding = "24px";
+  }
+
+  const viewport = document.createElement("div");
+  viewport.className = "screen-viewport";
+  viewport.style.position = "relative";
+  viewport.append(mainCanvas, overlayCanvas, dimLayer);
+  bindScreenPointerEvents(viewport);
+  bezel.appendChild(viewport);
+  currentViewportEl = viewport;
+
+  if (currentBoard.input.knob) {
+    const knob = document.createElement("div");
+    knob.className = "watcher-knob";
+    knob.innerHTML = `
+      <button class="btn-sm" id="knob-ccw">↺ CCW</button>
+      <button class="btn-sm" id="knob-press">● Press</button>
+      <button class="btn-sm" id="knob-cw">↻ CW</button>
+    `;
+    bezel.appendChild(knob);
+    knob.querySelector("#knob-ccw")!.addEventListener("click", () => {
+      router.injectKey(KeyCode.MICROPIXEL_KEY_UP, KeyPhase.MICROPIXEL_KEY_DOWN_PHASE);
+      router.injectKey(KeyCode.MICROPIXEL_KEY_UP, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
+    });
+    knob.querySelector("#knob-cw")!.addEventListener("click", () => {
+      router.injectKey(KeyCode.MICROPIXEL_KEY_DOWN, KeyPhase.MICROPIXEL_KEY_DOWN_PHASE);
+      router.injectKey(KeyCode.MICROPIXEL_KEY_DOWN, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
+    });
+    knob.querySelector("#knob-press")!.addEventListener("click", () => {
+      router.injectKey(KeyCode.MICROPIXEL_KEY_CONFIRM, KeyPhase.MICROPIXEL_KEY_DOWN_PHASE);
+      router.injectKey(KeyCode.MICROPIXEL_KEY_CONFIRM, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
+    });
+  }
+
+  const label = document.createElement("div");
+  label.className = "bezel-label";
+  label.textContent = `${currentBoard.name} · ${disp.width}×${disp.height}`;
+  bezel.appendChild(label);
+  deviceShell.appendChild(bezel);
+  layoutBoardShell();
+  presenter.configure(disp.width, disp.height, disp.safeInset);
+  presenter.setBrightness(brightness, screenOn);
+}
+
+// ---- Render Virtual Peripherals Panel ----
+function renderPeripheralsPanel(): void {
+  const p = currentBoard.peripherals;
+  sidePanel.innerHTML = `
+    <div class="card">
+      <h4>Display & Audio</h4>
+      <div class="row"><span>Backlight</span><input id="rng-bright" type="range" min="0" max="100" value="${brightness}" /><span id="val-bright">${brightness}%</span></div>
+      <div class="row"><span>Volume</span><input id="rng-vol" type="range" min="0" max="100" value="80" /><span id="val-vol">80%</span></div>
+      <div class="row">
+        <label><input id="chk-safe" type="checkbox" ${presenter.showSafeInset ? "checked" : ""}/> Safe Inset</label>
+        <label><input id="chk-dirty" type="checkbox" ${presenter.showDirtyHeatmap ? "checked" : ""}/> Dirty Rects</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>Keys & D-Pad</h4>
+      <div class="btn-grid">
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_BACK}">Back</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_UP}">▲ Up</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_MENU}">Menu</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_LEFT}">◀ Left</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_CONFIRM}">● OK</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_RIGHT}">▶ Right</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST}">X</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_DOWN}">▼ Down</button>
+        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH}">A</button>
+      </div>
+    </div>
+
+    <div class="card ${p.imu ? "" : "disabled"}">
+      <h4>IMU / Tilt <span>${p.imu || "N/A"}</span></h4>
+      <div class="row"><span>Pitch</span><input id="imu-pitch" type="range" min="-90" max="90" value="0" /></div>
+      <div class="row"><span>Roll</span><input id="imu-roll" type="range" min="-90" max="90" value="0" /></div>
+      <div class="row">
+        <button id="imu-shake" class="btn-sm">Shake</button>
+        <button id="imu-flat" class="btn-sm">Reset Flat</button>
+      </div>
+    </div>
+
+    <div class="card ${p.power ? "" : "disabled"}">
+      <h4>Power & Battery <span>${p.power ? "Active" : "UNSUPPORTED"}</span></h4>
+      <div class="row"><span>Battery</span><input id="pwr-pct" type="range" min="0" max="100" value="85" /><span id="pwr-val">85%</span></div>
+      <div class="row"><label><input id="pwr-usb" type="checkbox" checked /> USB Charging</label></div>
+    </div>
+
+    <div class="card ${p.gpioPins.length > 0 ? "" : "disabled"}">
+      <h4>Whitelisted GPIO <span>${p.gpioPins.length} pins</span></h4>
+      <div id="gpio-list" class="btn-grid">
+        ${p.gpioPins.map((pin) => `<button class="btn-sm" data-gpio="${pin}">GPIO ${pin}</button>`).join("")}
+      </div>
+    </div>
+  `;
+
+  const rngBright = sidePanel.querySelector("#rng-bright") as HTMLInputElement;
+  rngBright.oninput = () => {
+    brightness = Number(rngBright.value);
+    (sidePanel.querySelector("#val-bright") as HTMLElement).textContent = `${brightness}%`;
+    presenter.setBrightness(brightness, screenOn);
+  };
+  const rngVol = sidePanel.querySelector("#rng-vol") as HTMLInputElement;
+  rngVol.oninput = () => {
+    const v = Number(rngVol.value);
+    (sidePanel.querySelector("#val-vol") as HTMLElement).textContent = `${v}%`;
+    router.setVolume(v, btnMute.classList.contains("active"));
+  };
+  (sidePanel.querySelector("#chk-safe") as HTMLInputElement).onchange = (ev) => {
+    presenter.showSafeInset = (ev.target as HTMLInputElement).checked;
+    presenter.redrawOverlay();
+  };
+  (sidePanel.querySelector("#chk-dirty") as HTMLInputElement).onchange = (ev) => {
+    presenter.showDirtyHeatmap = (ev.target as HTMLInputElement).checked;
+    presenter.redrawOverlay();
+  };
+
+  sidePanel.querySelectorAll<HTMLButtonElement>("[data-key]").forEach((btn) => {
+    const code = Number(btn.dataset.key);
+    btn.onpointerdown = () => router.injectKey(code, KeyPhase.MICROPIXEL_KEY_DOWN_PHASE);
+    btn.onpointerup = () => router.injectKey(code, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
+  });
+
+  const emitImu = () => {
+    const pitch = (Number((sidePanel.querySelector("#imu-pitch") as HTMLInputElement).value) * Math.PI) / 180;
+    const roll = (Number((sidePanel.querySelector("#imu-roll") as HTMLInputElement).value) * Math.PI) / 180;
+    const g = 9.80665;
+    const ax = g * Math.sin(roll);
+    const ay = g * Math.sin(pitch) * Math.cos(roll);
+    const az = g * Math.cos(pitch) * Math.cos(roll);
+    router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+  };
+  (sidePanel.querySelector("#imu-pitch") as HTMLInputElement).oninput = emitImu;
+  (sidePanel.querySelector("#imu-roll") as HTMLInputElement).oninput = emitImu;
+  (sidePanel.querySelector("#imu-flat") as HTMLButtonElement).onclick = () => {
+    (sidePanel.querySelector("#imu-pitch") as HTMLInputElement).value = "0";
+    (sidePanel.querySelector("#imu-roll") as HTMLInputElement).value = "0";
+    emitImu();
+  };
+  (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
+    router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [18, -14, 12, 0] });
+    window.setTimeout(emitImu, 220);
+  };
+
+  const pwrPct = sidePanel.querySelector("#pwr-pct") as HTMLInputElement;
+  const pwrUsb = sidePanel.querySelector("#pwr-usb") as HTMLInputElement;
+  const emitPower = () => {
+    const pct = Number(pwrPct.value);
+    (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${pct}%`;
+    router.sendCmd({ type: "power", batteryPercent: pct, usbConnected: pwrUsb.checked });
+  };
+  pwrPct.oninput = emitPower;
+  pwrUsb.onchange = emitPower;
+
+  const gpioLevels = new Map<number, 0 | 1>();
+  sidePanel.querySelectorAll<HTMLButtonElement>("[data-gpio]").forEach((btn) => {
+    const pin = Number(btn.dataset.gpio);
+    btn.onclick = () => {
+      const next: 0 | 1 = gpioLevels.get(pin) === 1 ? 0 : 1;
+      gpioLevels.set(pin, next);
+      btn.style.borderColor = next === 1 ? "var(--green)" : "var(--border)";
+      router.sendCmd({ type: "gpio", lineNumber: pin, level: next });
+    };
+  });
+}
+
+// ---- Render DevTools Drawer (zero overhead when collapsed) ----
+function renderDevtools(): void {
+  if (devtoolsCollapsed) return;
+  if (activeTab === "console") {
+    const filtered = logs.filter((l) => logFilterSource === "all" || l.source === logFilterSource);
+    devtoolsBody.innerHTML = `
+      <div class="row" style="margin-bottom:6px;">
+        <div>
+          <button class="btn-sm" id="flt-all">All</button>
+          <button class="btn-sm" id="flt-app">App</button>
+          <button class="btn-sm" id="flt-host">Host</button>
+          <button class="btn-sm" id="flt-clear">Clear</button>
+        </div>
+        <span class="badge">${filtered.length} entries</span>
+      </div>
+      <div>${filtered
+        .slice(-200)
+        .map(
+          (l) =>
+            `<div class="log-line lvl-${l.level}">[${l.sequence}] [${l.source}] ${(l.timestampUs / 1000).toFixed(1)}ms ${escapeHtml(l.message)}</div>`,
+        )
+        .join("")}</div>
+    `;
+    devtoolsBody.querySelector("#flt-all")!.addEventListener("click", () => { logFilterSource = "all"; renderDevtools(); });
+    devtoolsBody.querySelector("#flt-app")!.addEventListener("click", () => { logFilterSource = "app"; renderDevtools(); });
+    devtoolsBody.querySelector("#flt-host")!.addEventListener("click", () => { logFilterSource = "host"; renderDevtools(); });
+    devtoolsBody.querySelector("#flt-clear")!.addEventListener("click", () => { logs.length = 0; renderDevtools(); });
+    return;
+  }
+  if (activeTab === "trace") {
+    devtoolsBody.innerHTML = traces
+      .slice(-150)
+      .map(
+        (t) =>
+          `<div class="log-line">[#${t.sequence}] ${(t.timestampUs / 1000).toFixed(2)}ms ${t.kind} svc=${t.serviceId} op=${t.methodOrEvent} st=${t.status}</div>`,
+      )
+      .join("") || `<div class="badge">Trace sampling active — interact with app to record ABI calls.</div>`;
+    return;
+  }
+  if (activeTab === "graphics") {
+    const g = latestSnapshot?.graphics;
+    devtoolsBody.innerHTML = `
+      <div class="quota-grid">
+        <div class="quota-item"><strong>Mode</strong><div>${g?.mode ?? "none"}</div></div>
+        <div class="quota-item"><strong>FPS</strong><div>${g?.fps ?? 0}</div></div>
+        <div class="quota-item"><strong>Frames Presented</strong><div>${g?.frameCount ?? 0}</div></div>
+        <div class="quota-item"><strong>Last Frame Cost</strong><div>${g ? (g.lastFrameUs / 1000).toFixed(2) : "0"} ms</div></div>
+        <div class="quota-item"><strong>Last Damage Regions</strong><div>${g?.lastDamageCount ?? 0}</div></div>
+      </div>
+    `;
+    return;
+  }
+  const q = latestSnapshot?.quotas;
+  const d = latestSnapshot?.lastAppDiagnostic;
+  devtoolsBody.innerHTML = `
+    <div class="quota-grid">
+      <div class="quota-item"><strong>Linear Memory</strong><div>${q ? `${(q.linearMemoryBytes / 1024).toFixed(0)} / ${(q.linearMemoryMaxBytes / 1024).toFixed(0)} KiB` : "-"}</div></div>
+      <div class="quota-item"><strong>KV Storage</strong><div>${q ? `${q.kvUsedBytes} / ${q.kvMaxBytes} B (${q.kvKeyCount}/${q.kvMaxKeys} keys)` : "-"}</div></div>
+      <div class="quota-item"><strong>Textures</strong><div>${q ? `${q.textureCount} / ${q.textureMaxCount}` : "-"}</div></div>
+      <div class="quota-item"><strong>Watchdog Peak</strong><div>${q ? `${q.watchdogPeakMs} / ${q.watchdogLimitMs} ms` : "-"}</div></div>
+    </div>
+    ${d ? `<div class="card" style="margin-top:8px;border-color:var(--err);"><strong>Last AppDiagnostic (${d.phase} / ${d.code})</strong><div>${escapeHtml(d.detail)}</div></div>` : ""}
+    ${latestGpio.length > 0 ? `<div style="margin-top:8px;">GPIO: ${latestGpio.map((x) => `P${x.lineNumber}=${x.value}`).join(" · ")}</div>` : ""}
+  `;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+// ---- Wire Controls ----
+async function loadAndRunUrl(url: string, label: string): Promise<void> {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  currentPkg = loadAppBuffer(bytes, label);
+  await router.launchApp(currentPkg);
+}
+
+boardSelect.onchange = async () => {
+  currentBoard = getBoardProfile(boardSelect.value);
+  router.setBoard(currentBoard);
+  await renderBoardShell();
+  renderPeripheralsPanel();
+  if (currentPkg) await router.launchApp(currentPkg);
+};
+
+appSelect.onchange = async () => {
+  if (!appSelect.value) return;
+  const label = appSelect.options[appSelect.selectedIndex].text;
+  const url = appSelect.value;
+  // Auto-switch to a compatible board for built-in apps with specific display/IMU requirements
+  const needsImu = url.includes("gravity-balls") || url.includes("tilt.mpxsim");
+  const isFontBench = url.includes("font-benchmark");
+  const needsClaw4 =
+    (needsImu && !currentBoard.peripherals.imu) ||
+    (isFontBench && currentBoard.display && currentBoard.display.width === 800 && currentBoard.display.height === 1280);
+  if (needsClaw4) {
+    currentBoard = getBoardProfile("metalio-claw4");
+    boardSelect.value = currentBoard.id;
+    router.setBoard(currentBoard);
+    await renderBoardShell();
+    renderPeripheralsPanel();
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: 0,
+      level: 2,
+      source: "host",
+      appId: "",
+      message: `${label} requires ${needsImu ? "IMU" : "a supported display profile"}; auto-switched board to ${currentBoard.name}.`,
+    });
+    scheduleDevtoolsRender();
+  }
+  await loadAndRunUrl(url, label + ".mpxsim");
+};
+
+fileApp.onchange = async () => {
+  const f = fileApp.files?.[0];
+  if (!f) return;
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  currentPkg = loadAppBuffer(bytes, f.name);
+  await router.launchApp(currentPkg);
+};
+
+fileFont.onchange = async () => {
+  const f = fileFont.files?.[0];
+  if (!f) return;
+  router.setLanguageFontTtf(new Uint8Array(await f.arrayBuffer()));
+  if (currentPkg) await router.launchApp(currentPkg);
+};
+
+localeSelect.onchange = async () => {
+  router.setLocale(localeSelect.value);
+  if (currentPkg) await router.launchApp(currentPkg);
+};
+
+btnSuspend.onclick = () => {
+  suspended = !suspended;
+  btnSuspend.textContent = suspended ? "Resume" : "Suspend";
+  btnSuspend.classList.toggle("active", suspended);
+  router.sendCmd({ type: suspended ? "suspend" : "resume" });
+};
+
+btnReset.onclick = async () => {
+  suspended = false;
+  btnSuspend.textContent = "Suspend";
+  btnSuspend.classList.remove("active");
+  if (currentPkg) await router.launchApp(currentPkg);
+};
+
+btnScreenshot.onclick = async () => {
+  const shot = await presenter.capturePngWithHash();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(shot.blob);
+  a.download = `micropixel-${currentBoard.id}-${shot.sha256.slice(0, 8)}.png`;
+  a.click();
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: `Screenshot saved (${shot.width}x${shot.height}) SHA-256: ${shot.sha256}`,
+  });
+  if (!devtoolsCollapsed && activeTab === "console") renderDevtools();
+};
+
+btnRecord.onclick = async () => {
+  if (!presenter.isRecording()) {
+    presenter.startRecording();
+    btnRecord.textContent = "■ Stop Rec";
+    btnRecord.classList.add("recording");
+  } else {
+    const out = await presenter.stopRecording();
+    btnRecord.textContent = "Rec 60fps";
+    btnRecord.classList.remove("recording");
+    if (out) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(out.blob);
+      a.download = `micropixel-${currentBoard.id}-${Date.now()}.${out.ext}`;
+      a.click();
+    }
+  }
+};
+
+btnMute.onclick = () => {
+  const muted = btnMute.classList.toggle("active");
+  btnMute.textContent = muted ? "Unmute" : "Mute";
+  const vol = Number((sidePanel.querySelector("#rng-vol") as HTMLInputElement | null)?.value ?? 80);
+  router.setVolume(vol, muted);
+};
+
+btnPeripherals.onclick = () => {
+  const hidden = sidePanel.classList.toggle("hidden");
+  btnPeripherals.classList.toggle("active", !hidden);
+  scheduleLayoutBoardShell();
+};
+
+btnDevtoolsToggle.onclick = () => {
+  devtoolsCollapsed = !devtoolsCollapsed;
+  devtools.classList.toggle("collapsed", devtoolsCollapsed);
+  btnDevtoolsToggle.textContent = devtoolsCollapsed ? "▲ DevTools" : "▼ DevTools";
+  router.setTraceEnabled(!devtoolsCollapsed && activeTab === "trace");
+  if (devtoolsCollapsed) {
+    clearTimeout(devtoolsRenderTimer);
+    devtoolsRenderTimer = 0;
+    devtoolsRenderPending = false;
+  } else {
+    router.sendCmd({ type: "request-snapshot" });
+    renderDevtools();
+  }
+  scheduleLayoutBoardShell();
+};
+
+devtools.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    activeTab = btn.dataset.tab as typeof activeTab;
+    devtools.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
+    if (devtoolsCollapsed) {
+      btnDevtoolsToggle.click();
+    } else {
+      router.setTraceEnabled(activeTab === "trace");
+      renderDevtools();
+    }
+  };
+});
+
+// Keyboard -> standard MicroPixel semantic key mapping
+const keyMap: Record<string, number> = {
+  ArrowUp: KeyCode.MICROPIXEL_KEY_UP,
+  ArrowDown: KeyCode.MICROPIXEL_KEY_DOWN,
+  ArrowLeft: KeyCode.MICROPIXEL_KEY_LEFT,
+  ArrowRight: KeyCode.MICROPIXEL_KEY_RIGHT,
+  Enter: KeyCode.MICROPIXEL_KEY_CONFIRM,
+  " ": KeyCode.MICROPIXEL_KEY_CONFIRM,
+  Escape: KeyCode.MICROPIXEL_KEY_BACK,
+  Backspace: KeyCode.MICROPIXEL_KEY_BACK,
+  m: KeyCode.MICROPIXEL_KEY_MENU,
+  z: KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH,
+  x: KeyCode.MICROPIXEL_KEY_GAMEPAD_EAST,
+  a: KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST,
+  s: KeyCode.MICROPIXEL_KEY_GAMEPAD_NORTH,
+};
+window.addEventListener("keydown", (ev) => {
+  if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+  const code = keyMap[ev.key];
+  if (code !== undefined) {
+    ev.preventDefault();
+    router.injectKey(code, ev.repeat ? KeyPhase.MICROPIXEL_KEY_REPEAT_PHASE : KeyPhase.MICROPIXEL_KEY_DOWN_PHASE, ev.repeat ? 1 : 0);
+  }
+});
+window.addEventListener("keyup", (ev) => {
+  const code = keyMap[ev.key];
+  if (code !== undefined) {
+    router.injectKey(code, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
+  }
+});
+
+// Drag & Drop (.wasm, .mpxsim, CJK .ttf/.cbin)
+stage.ondragover = (ev) => {
+  ev.preventDefault();
+  stage.classList.add("drag-over");
+};
+stage.ondragleave = () => stage.classList.remove("drag-over");
+stage.ondrop = async (ev) => {
+  ev.preventDefault();
+  stage.classList.remove("drag-over");
+  const file = ev.dataTransfer?.files?.[0];
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (file.name.endsWith(".ttf") || file.name.endsWith(".cbin")) {
+    router.setLanguageFontTtf(bytes);
+    if (currentPkg) await router.launchApp(currentPkg);
+    return;
+  }
+  currentPkg = file.name.endsWith(".wasm") ? loadSingleWasm(bytes, file.name) : loadAppBuffer(bytes, file.name);
+  await router.launchApp(currentPkg);
+};
+
+window.addEventListener("resize", () => scheduleLayoutBoardShell());
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => scheduleLayoutBoardShell()).observe(stage);
+}
+
+// ---- Bootstrap ----
+async function init(): Promise<void> {
+  await renderBoardShell();
+  renderPeripheralsPanel();
+
+  // Discover built-in 11 apps catalog if built into /artifacts/apps/catalog.json
+  try {
+    const catResp = await fetch("./artifacts/apps/catalog.json");
+    if (catResp.ok) {
+      const cat = (await catResp.json()) as { apps: BuiltinAppCatalogItem[] };
+      for (const item of cat.apps) {
+        const opt = document.createElement("option");
+        opt.value = item.packageUrl;
+        opt.textContent = item.title;
+        appSelect.appendChild(opt);
+      }
+      const requestedApp = params.get("app");
+      if (requestedApp) {
+        const match = cat.apps.find((a) => a.id === requestedApp || a.packageUrl.includes(requestedApp));
+        if (match) {
+          appSelect.value = match.packageUrl;
+          await loadAndRunUrl(match.packageUrl, `${match.id}.mpxsim`);
+        }
+      }
+    }
+  } catch {
+    // Catalog optional during standalone dev
+  }
+
+  // Optional direct app URL query param (used by `tools/micropixel sim`)
+  const appUrl = params.get("appUrl");
+  if (appUrl) {
+    await loadAndRunUrl(appUrl, "dev-app.mpxsim");
+  }
+
+  // Auto-detect local `sim_bridge.py` / `micropixel sim` server session only on localhost
+  const isLocalHost =
+    location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]";
+  if (isLocalHost) {
+    try {
+      const sessResp = await fetch("/api/sim/session.json");
+    if (sessResp.ok) {
+      const sess = (await sessResp.json()) as {
+        board?: string;
+        hasLocalApp?: boolean;
+        localAppUrl?: string | null;
+        hasFontPack?: boolean;
+        fontPackUrl?: string | null;
+        reloadToken?: number;
+      };
+      if (sess.hasFontPack && sess.fontPackUrl) {
+        const fontResp = await fetch(sess.fontPackUrl);
+        if (fontResp.ok) router.setLanguageFontTtf(new Uint8Array(await fontResp.arrayBuffer()));
+      }
+      if (sess.hasLocalApp && sess.localAppUrl && !appUrl) {
+        await loadAndRunUrl(sess.localAppUrl, "local-app.mpxsim");
+      }
+      let lastReloadToken = sess.reloadToken ?? 1;
+      let lastSentLogSeq = 0;
+      window.setInterval(async () => {
+        try {
+          const newLogs = logs.filter((e) => e.sequence > lastSentLogSeq);
+          if (newLogs.length > 0) lastSentLogSeq = newLogs[newLogs.length - 1].sequence;
+          await fetch("/api/sim/bridge/telemetry", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ snapshot: latestSnapshot, logs: newLogs }),
+          });
+          const pollResp = await fetch("/api/sim/bridge/poll");
+          if (!pollResp.ok) return;
+          const pollData = (await pollResp.json()) as {
+            commands?: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
+            reloadToken?: number;
+          };
+          if (pollData.reloadToken && pollData.reloadToken !== lastReloadToken && sess.localAppUrl) {
+            lastReloadToken = pollData.reloadToken;
+            await loadAndRunUrl(sess.localAppUrl, "local-app.mpxsim");
+          }
+          for (const cmd of pollData.commands ?? []) {
+            if (cmd.type === "screenshot") {
+              const shot = await presenter.capturePngWithHash();
+              const buf = new Uint8Array(await shot.blob.arrayBuffer());
+              let bin = "";
+              for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+              await fetch("/api/sim/bridge/telemetry", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  screenshotPngBase64: btoa(bin),
+                  width: shot.width,
+                  height: shot.height,
+                }),
+              });
+              await fetch("/api/sim/bridge/respond", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: cmd.id, result: { ok: true, width: shot.width, height: shot.height, sha256: shot.sha256 } }),
+              });
+            } else if (cmd.type === "input") {
+              const ops = (cmd.payload.operations as Array<Record<string, unknown>>) ?? [];
+              for (const op of ops) {
+                if (op.type === "touch") {
+                  const p = op.phase === "down" ? 1 : op.phase === "move" ? 2 : op.phase === "up" ? 3 : 4;
+                  router.injectTouch(p, Number(op.id ?? 0), Number(op.x ?? 0), Number(op.y ?? 0), Number(op.pressurePerMille ?? 0));
+                } else if (op.type === "key") {
+                  const phase = op.phase === "down" ? 1 : op.phase === "repeat" ? 2 : op.phase === "up" ? 3 : 4;
+                  const codeMap: Record<string, number> = {
+                    up: KeyCode.MICROPIXEL_KEY_UP,
+                    down: KeyCode.MICROPIXEL_KEY_DOWN,
+                    left: KeyCode.MICROPIXEL_KEY_LEFT,
+                    right: KeyCode.MICROPIXEL_KEY_RIGHT,
+                    confirm: KeyCode.MICROPIXEL_KEY_CONFIRM,
+                    back: KeyCode.MICROPIXEL_KEY_BACK,
+                    menu: KeyCode.MICROPIXEL_KEY_MENU,
+                  };
+                  const code = codeMap[String(op.code ?? "confirm").toLowerCase()] ?? KeyCode.MICROPIXEL_KEY_CONFIRM;
+                  router.injectKey(code, phase, Number(op.repeatCount ?? 0));
+                }
+              }
+              await fetch("/api/sim/bridge/respond", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: cmd.id, result: { ok: true, count: ops.length } }),
+              });
+            }
+          }
+        } catch {
+          // Ignore transient local bridge poll errors
+        }
+      }, 400);
+    }
+    } catch {
+      // Pure static deployment without local `sim_bridge.py`
+    }
+  }
+}
+
+void init();

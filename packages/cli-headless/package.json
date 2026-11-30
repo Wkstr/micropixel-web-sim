@@ -1,0 +1,14 @@
+{
+  "name": "@micropixel/cli-headless",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test:conformance": "node dist/run-conformance.js",
+    "test:apps": "node dist/run-apps.js"
+  },
+  "dependencies": {
+    "@micropixel/sim-core": "workspace:*"
+  }
+}

@@ -1,0 +1,686 @@
+{
+  "schemaVersion": 1,
+  "defaultBoardId": "reterminal-d1001",
+  "boards": [
+    {
+      "id": "reterminal-d1001",
+      "mcu": "esp32p4",
+      "description": "Seeed reTerminal D1001 (ESP32-P4) Host",
+      "name": "Seeed reTerminal D1001",
+      "layoutProfile": "portrait_800x1280",
+      "fontProfile": "large",
+      "display": {
+        "width": 800,
+        "height": 1280,
+        "pixelFormat": "RGB565",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 51,
+        "shape": "rect",
+        "cornerRadiusPx": 12,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 3,
+        "hasPressure": false,
+        "keys": [
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": {
+          "label": "Green Power Key",
+          "longPressMs": 1000
+        }
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 25165824,
+        "removableSd": true
+      },
+      "peripherals": {
+        "imu": false,
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": "skins/reterminal-d1001.json"
+    },
+    {
+      "id": "metalio-claw4",
+      "mcu": "esp32p4",
+      "description": "ESP32-P4 + Metalio-Claw4 product firmware",
+      "name": "Metalio-Claw4",
+      "layoutProfile": "square_720",
+      "fontProfile": "large",
+      "display": {
+        "width": 720,
+        "height": 720,
+        "pixelFormat": "BGR888",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 16,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": {
+          "label": "Power Key",
+          "longPressMs": 1000
+        }
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "I2S+BT"
+      },
+      "storage": {
+        "appStoreBytes": 25165824,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "accel_only",
+        "magnetometer": true,
+        "haptics": true,
+        "power": true,
+        "battery": true,
+        "gpioPins": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "wifi": true,
+        "cellular": true
+      },
+      "skin": null
+    },
+    {
+      "id": "m5stack-tab5",
+      "mcu": "esp32p4",
+      "description": "M5Stack Tab5 (ESP32-P4 rev3) Host",
+      "name": "M5Stack Tab5",
+      "layoutProfile": "portrait_720x1280",
+      "fontProfile": "large",
+      "display": {
+        "width": 720,
+        "height": 1280,
+        "pixelFormat": "RGB565",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 12,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8388"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": true
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          53,
+          54
+        ],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "ksdiy-p4c5",
+      "mcu": "esp32p4",
+      "description": "ESP32-P4 + KSDIY P4C5 4.3-inch portrait firmware",
+      "name": "KSDIY ESP32-P4C5 (Portrait)",
+      "layoutProfile": "portrait_480x800",
+      "fontProfile": "medium",
+      "display": {
+        "width": 480,
+        "height": 800,
+        "pixelFormat": "BGR888",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 10,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 32000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "ksdiy-p4c5-landscape",
+      "mcu": "esp32p4",
+      "description": "ESP32-P4 + KSDIY P4C5 4.3-inch landscape firmware",
+      "name": "KSDIY ESP32-P4C5 (Landscape)",
+      "layoutProfile": "landscape_800x480",
+      "fontProfile": "medium",
+      "display": {
+        "width": 800,
+        "height": 480,
+        "pixelFormat": "BGR888",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 10,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 32000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "esp-mosaico",
+      "mcu": "esp32s31",
+      "description": "ESP32-S31 + ESP-Mosaico firmware",
+      "name": "ESP-Mosaico",
+      "layoutProfile": "square_480",
+      "fontProfile": "medium",
+      "display": {
+        "width": 480,
+        "height": 480,
+        "pixelFormat": "RGB565",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rounded",
+        "cornerRadiusPx": 48,
+        "safeInset": {
+          "top": 24,
+          "right": 24,
+          "bottom": 24,
+          "left": 24
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": {
+          "label": "Power Switch",
+          "longPressMs": 1000
+        }
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 134217728,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": true,
+        "haptics": true,
+        "power": true,
+        "battery": true,
+        "gpioPins": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "esp-box-3",
+      "mcu": "esp32s3",
+      "description": "ESP32-S3-BOX-3 Host",
+      "name": "ESP32-S3-BOX-3",
+      "layoutProfile": "landscape_320",
+      "fontProfile": "compact",
+      "display": {
+        "width": 320,
+        "height": 240,
+        "pixelFormat": "RGB565",
+        "byteSwapped": true,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 6,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": false,
+        "battery": false,
+        "gpioPins": [
+          10,
+          11,
+          12,
+          13,
+          14,
+          21,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43
+        ],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "szpi-esp32s3",
+      "mcu": "esp32s3",
+      "description": "LCKFB SZPI ESP32-S3 Host",
+      "name": "LCKFB SZPI ESP32-S3",
+      "layoutProfile": "landscape_320",
+      "fontProfile": "compact",
+      "display": {
+        "width": 320,
+        "height": 240,
+        "pixelFormat": "RGB565",
+        "byteSwapped": true,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 6,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 2,
+        "hasPressure": false,
+        "keys": [
+          "CONFIRM"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": false,
+        "battery": false,
+        "gpioPins": [
+          1,
+          2
+        ],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "m5stack-cores3",
+      "mcu": "esp32s3",
+      "description": "M5Stack CoreS3 Host",
+      "name": "M5Stack CoreS3",
+      "layoutProfile": "landscape_320",
+      "fontProfile": "compact",
+      "display": {
+        "width": 320,
+        "height": 240,
+        "pixelFormat": "RGB565",
+        "byteSwapped": true,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "rect",
+        "cornerRadiusPx": 6,
+        "safeInset": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "input": {
+        "maxTouchPoints": 2,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "LEFT",
+          "RIGHT",
+          "CONFIRM",
+          "BACK",
+          "MENU"
+        ],
+        "hasAxisEvents": true,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "AW88298"
+      },
+      "storage": {
+        "appStoreBytes": 8388608,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "6dof",
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "sensecap-watcher",
+      "mcu": "esp32s3",
+      "description": "SenseCAP Watcher ESP32-S3 Host",
+      "name": "SenseCAP Watcher",
+      "layoutProfile": "square_412",
+      "fontProfile": "medium",
+      "display": {
+        "width": 412,
+        "height": 412,
+        "pixelFormat": "RGB565",
+        "byteSwapped": false,
+        "directScanout": true,
+        "refreshHz": 60,
+        "shape": "circle",
+        "cornerRadiusPx": 206,
+        "safeInset": {
+          "top": 60,
+          "right": 60,
+          "bottom": 60,
+          "left": 60
+        }
+      },
+      "input": {
+        "maxTouchPoints": 5,
+        "hasPressure": false,
+        "keys": [
+          "UP",
+          "DOWN",
+          "CONFIRM",
+          "BACK"
+        ],
+        "hasAxisEvents": true,
+        "knob": {
+          "rotary": true,
+          "centerPress": true,
+          "longPressPowerOff": true
+        },
+        "powerKey": null
+      },
+      "audio": {
+        "supported": true,
+        "sampleRateHz": 16000,
+        "codec": "ES8311"
+      },
+      "storage": {
+        "appStoreBytes": 25165824,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": "optional_grove",
+        "magnetometer": false,
+        "haptics": false,
+        "power": true,
+        "battery": true,
+        "gpioPins": [],
+        "wifi": true,
+        "cellular": false
+      },
+      "skin": null
+    },
+    {
+      "id": "null",
+      "mcu": "esp32p4",
+      "description": "Hardware-independent headless compile & conformance gate",
+      "name": "Null Headless Gate",
+      "layoutProfile": "none",
+      "fontProfile": "compact",
+      "display": null,
+      "input": {
+        "maxTouchPoints": 0,
+        "hasPressure": false,
+        "keys": [],
+        "hasAxisEvents": false,
+        "knob": null,
+        "powerKey": null
+      },
+      "audio": {
+        "supported": false,
+        "sampleRateHz": 0,
+        "codec": null
+      },
+      "storage": {
+        "appStoreBytes": 0,
+        "removableSd": false
+      },
+      "peripherals": {
+        "imu": false,
+        "magnetometer": false,
+        "haptics": false,
+        "power": false,
+        "battery": false,
+        "gpioPins": [],
+        "wifi": false,
+        "cellular": false
+      },
+      "skin": null
+    }
+  ]
+}
