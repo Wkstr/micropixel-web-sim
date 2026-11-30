@@ -50,7 +50,7 @@
         "removableSd": true
       },
       "peripherals": {
-        "imu": false,
+        "imu": "6dof",
         "magnetometer": false,
         "haptics": false,
         "power": true,

@@ -43,7 +43,7 @@ BOARD_SPECS: dict[str, dict[str, Any]] = {
         "audio": {"supported": True, "sampleRateHz": 16000, "codec": "ES8311"},
         "storage": {"appStoreBytes": 25165824, "removableSd": True},
         "peripherals": {
-            "imu": False,
+            "imu": "6dof",
             "magnetometer": False,
             "haptics": False,
             "power": True,

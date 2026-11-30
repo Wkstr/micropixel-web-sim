@@ -25,10 +25,9 @@ interface GoldenBaselineFile {
 }
 
 function scenarioForApp(appName: string): ScenarioSpec {
-  // Apps that require IMU (tilt, gravity-balls) or fixed display table (font-benchmark) run on metalio-claw4 (720x720 + IMU);
-  // all others verify the flagship reterminal-d1001 portrait profile (800x1280)!
-  const needsClaw4 = appName === "tilt" || appName === "gravity-balls" || appName === "font-benchmark";
-  const board = needsClaw4 ? "metalio-claw4" : DEFAULT_BOARD_ID;
+  // reTerminal D1001 (800x1280 + LSM6DS3TR-C 6-axis IMU) runs 10/11 built-in apps natively;
+  // font-benchmark has a fixed layout table that targets metalio-claw4 (720x720).
+  const board = appName === "font-benchmark" ? "metalio-claw4" : DEFAULT_BOARD_ID;
 
   const ops: ScenarioSpec["operations"] = [
     { type: "wait", delayMs: 250 },

@@ -22,9 +22,9 @@
       }
     },
     "gravity-balls": {
-      "boardId": "metalio-claw4",
+      "boardId": "reterminal-d1001",
       "captures": {
-        "boot": "e0fd7668e00526b03d75e2e91491d18adce9dd2cbc79ff577ab894f2f0947d62"
+        "boot": "3e118539cdf56772c7d8886893e1357bf9bf2ba71d046dabd787cda2ee71a7cd"
       }
     },
     "jump-jump": {
@@ -61,10 +61,10 @@
       }
     },
     "tilt": {
-      "boardId": "metalio-claw4",
+      "boardId": "reterminal-d1001",
       "captures": {
-        "boot": "b0a310110f6936322a8c518a07973d47347a3ea8bcbfbef7eb98bd1691562e98",
-        "tilted": "b0a310110f6936322a8c518a07973d47347a3ea8bcbfbef7eb98bd1691562e98"
+        "boot": "9fda6af1fbb8b70ddd53cf2bf7bff3d28245cb839df9042df2b2ae860c074d34",
+        "tilted": "9fda6af1fbb8b70ddd53cf2bf7bff3d28245cb839df9042df2b2ae860c074d34"
       }
     },
     "tomb-explorer": {
