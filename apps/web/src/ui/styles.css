@@ -599,3 +599,65 @@ body.embed-mode .devtools {
 .app-launcher.compact-layout .launcher-footer {
   display: none;
 }
+
+/* ---- Interactive 2D IMU Tilt Pad ---- */
+.imu-pad {
+  position: relative;
+  width: 100%;
+  height: 112px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: radial-gradient(circle at 50% 50%, rgba(15, 118, 110, 0.08) 0%, var(--panel) 75%);
+  cursor: crosshair;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.imu-pad-axis-x {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.imu-pad-axis-y {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.imu-puck {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.4);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.imu-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  margin-bottom: 7px;
+}
+
+.btn-sm.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}

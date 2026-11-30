@@ -20,6 +20,7 @@ import {
 } from "@micropixel/sim-core";
 import { CanvasPresenter } from "./shell/canvas-presenter.js";
 import { HostRouter } from "./shell/host-router.js";
+import { attitudeToAccel, parseImuTrajectory, type ImuSample } from "./shell/imu-trajectory.js";
 import "./ui/styles.css";
 
 interface SkinConfig {
@@ -476,11 +477,32 @@ async function renderBoardShell(): Promise<void> {
 }
 
 // ---- Render Virtual Peripherals Panel ----
+let imuMotionTimer = 0;
+
+function stopImuMotion(): void {
+  if (imuMotionTimer !== 0) {
+    window.clearInterval(imuMotionTimer);
+    imuMotionTimer = 0;
+  }
+}
+
 function renderPeripheralsPanel(): void {
+  stopImuMotion();
   const p = currentBoard.peripherals;
+  const imuBadge =
+    currentBoard.id === "reterminal-d1001"
+      ? "LSM6DS3TR-C 6DoF"
+      : p.imu === "6dof"
+        ? "6DoF"
+        : p.imu || "N/A";
+  const displayMeta = currentBoard.display
+    ? `${currentBoard.display.width}×${currentBoard.display.height}`
+    : "Headless";
+  const audioMeta = currentBoard.audio.codec ? ` · ${currentBoard.audio.codec}` : "";
+
   sidePanel.innerHTML = `
     <div class="card">
-      <h4>Display & Audio</h4>
+      <h4>Display & Audio <span>${displayMeta}${audioMeta}</span></h4>
       <div class="row"><span>Backlight</span><input id="rng-bright" type="range" min="0" max="100" value="${brightness}" /><span id="val-bright">${brightness}%</span></div>
       <div class="row"><span>Volume</span><input id="rng-vol" type="range" min="0" max="100" value="80" /><span id="val-vol">80%</span></div>
       <div class="row">
@@ -504,28 +526,54 @@ function renderPeripheralsPanel(): void {
       </div>
     </div>
 
-    <div class="card ${p.imu ? "" : "disabled"}">
-      <h4>IMU / Tilt <span>${p.imu || "N/A"}</span></h4>
-      <div class="row"><span>Pitch</span><input id="imu-pitch" type="range" min="-90" max="90" value="0" /></div>
-      <div class="row"><span>Roll</span><input id="imu-roll" type="range" min="-90" max="90" value="0" /></div>
-      <div class="row">
-        <button id="imu-shake" class="btn-sm">Shake</button>
-        <button id="imu-flat" class="btn-sm">Reset Flat</button>
+    ${
+      p.imu
+        ? `<div class="card">
+      <h4>IMU / Tilt <span>${imuBadge}</span></h4>
+      <div id="imu-pad" class="imu-pad" title="Drag to tilt device (Roll X / Pitch Y)">
+        <div class="imu-pad-axis-x"></div>
+        <div class="imu-pad-axis-y"></div>
+        <div id="imu-puck" class="imu-puck"></div>
       </div>
-    </div>
+      <div id="imu-readout" class="imu-readout">A: 0.00, 0.00, 9.81 m/s²</div>
+      <div class="row"><span>Pitch</span><input id="imu-pitch" type="range" min="-90" max="90" value="0" /><span id="val-pitch">0°</span></div>
+      <div class="row"><span>Roll</span><input id="imu-roll" type="range" min="-90" max="90" value="0" /><span id="val-roll">0°</span></div>
+      <div class="btn-grid">
+        <button id="imu-fig8" class="btn-sm">Figure-8</button>
+        <button id="imu-shake" class="btn-sm">Shake</button>
+        <button id="imu-flat" class="btn-sm">Flat</button>
+      </div>
+      <div class="row" style="margin-top:7px;margin-bottom:0;">
+        <label class="btn-sm" style="flex:1;text-align:center;">
+          Play CSV/JSON
+          <input id="imu-traj-file" type="file" accept=".csv,.json,.txt" hidden />
+        </label>
+        <span id="imu-traj-status" class="badge">idle</span>
+      </div>
+    </div>`
+        : ""
+    }
 
-    <div class="card ${p.power ? "" : "disabled"}">
-      <h4>Power & Battery <span>${p.power ? "Active" : "UNSUPPORTED"}</span></h4>
+    ${
+      p.power
+        ? `<div class="card">
+      <h4>Power & Battery <span>Active</span></h4>
       <div class="row"><span>Battery</span><input id="pwr-pct" type="range" min="0" max="100" value="85" /><span id="pwr-val">85%</span></div>
       <div class="row"><label><input id="pwr-usb" type="checkbox" checked /> USB Charging</label></div>
-    </div>
+    </div>`
+        : ""
+    }
 
-    <div class="card ${p.gpioPins.length > 0 ? "" : "disabled"}">
+    ${
+      p.gpioPins.length > 0
+        ? `<div class="card">
       <h4>Whitelisted GPIO <span>${p.gpioPins.length} pins</span></h4>
       <div id="gpio-list" class="btn-grid">
         ${p.gpioPins.map((pin) => `<button class="btn-sm" data-gpio="${pin}">GPIO ${pin}</button>`).join("")}
       </div>
-    </div>
+    </div>`
+        : ""
+    }
   `;
 
   const rngBright = sidePanel.querySelector("#rng-bright") as HTMLInputElement;
@@ -555,36 +603,179 @@ function renderPeripheralsPanel(): void {
     btn.onpointerup = () => router.injectKey(code, KeyPhase.MICROPIXEL_KEY_UP_PHASE);
   });
 
-  const emitImu = () => {
-    const pitch = (Number((sidePanel.querySelector("#imu-pitch") as HTMLInputElement).value) * Math.PI) / 180;
-    const roll = (Number((sidePanel.querySelector("#imu-roll") as HTMLInputElement).value) * Math.PI) / 180;
-    const g = 9.80665;
-    const ax = g * Math.sin(roll);
-    const ay = g * Math.sin(pitch) * Math.cos(roll);
-    const az = g * Math.cos(pitch) * Math.cos(roll);
-    router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
-  };
-  (sidePanel.querySelector("#imu-pitch") as HTMLInputElement).oninput = emitImu;
-  (sidePanel.querySelector("#imu-roll") as HTMLInputElement).oninput = emitImu;
-  (sidePanel.querySelector("#imu-flat") as HTMLButtonElement).onclick = () => {
-    (sidePanel.querySelector("#imu-pitch") as HTMLInputElement).value = "0";
-    (sidePanel.querySelector("#imu-roll") as HTMLInputElement).value = "0";
-    emitImu();
-  };
-  (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
-    router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [18, -14, 12, 0] });
-    window.setTimeout(emitImu, 220);
-  };
+  if (p.imu) {
+    const pitchInput = sidePanel.querySelector("#imu-pitch") as HTMLInputElement;
+    const rollInput = sidePanel.querySelector("#imu-roll") as HTMLInputElement;
+    const pitchVal = sidePanel.querySelector("#val-pitch") as HTMLElement;
+    const rollVal = sidePanel.querySelector("#val-roll") as HTMLElement;
+    const pad = sidePanel.querySelector("#imu-pad") as HTMLElement;
+    const puck = sidePanel.querySelector("#imu-puck") as HTMLElement;
+    const readout = sidePanel.querySelector("#imu-readout") as HTMLElement;
+    const btnFig8 = sidePanel.querySelector("#imu-fig8") as HTMLButtonElement;
+    const trajFile = sidePanel.querySelector("#imu-traj-file") as HTMLInputElement;
+    const trajStatus = sidePanel.querySelector("#imu-traj-status") as HTMLElement;
 
-  const pwrPct = sidePanel.querySelector("#pwr-pct") as HTMLInputElement;
-  const pwrUsb = sidePanel.querySelector("#pwr-usb") as HTMLInputElement;
-  const emitPower = () => {
-    const pct = Number(pwrPct.value);
-    (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${pct}%`;
-    router.sendCmd({ type: "power", batteryPercent: pct, usbConnected: pwrUsb.checked });
-  };
-  pwrPct.oninput = emitPower;
-  pwrUsb.onchange = emitPower;
+    let lastPitchDeg = 0;
+    let lastRollDeg = 0;
+    let lastEmitMs = performance.now();
+
+    const applyAttitude = (pitchDeg: number, rollDeg: number) => {
+      const clampedPitch = Math.max(-90, Math.min(90, Math.round(pitchDeg)));
+      const clampedRoll = Math.max(-90, Math.min(90, Math.round(rollDeg)));
+      pitchInput.value = String(clampedPitch);
+      rollInput.value = String(clampedRoll);
+      pitchVal.textContent = `${clampedPitch}°`;
+      rollVal.textContent = `${clampedRoll}°`;
+      puck.style.left = `${((clampedRoll + 90) / 180) * 100}%`;
+      puck.style.top = `${((90 - clampedPitch) / 180) * 100}%`;
+
+      const now = performance.now();
+      const dtSec = Math.max(0.016, (now - lastEmitMs) / 1000);
+      const gx = (((clampedPitch - lastPitchDeg) * Math.PI) / 180) / dtSec;
+      const gy = (((clampedRoll - lastRollDeg) * Math.PI) / 180) / dtSec;
+      lastPitchDeg = clampedPitch;
+      lastRollDeg = clampedRoll;
+      lastEmitMs = now;
+
+      const [ax, ay, az] = attitudeToAccel(clampedPitch, clampedRoll);
+      readout.textContent = `A: ${ax.toFixed(2)}, ${ay.toFixed(2)}, ${az.toFixed(2)} m/s²`;
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+      if (p.imu === "6dof") {
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY, values: [gx, gy, 0, 0] });
+      }
+    };
+
+    const stopActiveImuPreset = () => {
+      stopImuMotion();
+      btnFig8.classList.remove("active");
+      trajStatus.textContent = "idle";
+      trajStatus.className = "badge";
+    };
+
+    pitchInput.oninput = () => {
+      stopActiveImuPreset();
+      applyAttitude(Number(pitchInput.value), Number(rollInput.value));
+    };
+    rollInput.oninput = () => {
+      stopActiveImuPreset();
+      applyAttitude(Number(pitchInput.value), Number(rollInput.value));
+    };
+
+    let padDragging = false;
+    const updateFromPad = (ev: PointerEvent) => {
+      const rect = pad.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+      const rollDeg = nx * 180 - 90;
+      const pitchDeg = 90 - ny * 180;
+      applyAttitude(pitchDeg, rollDeg);
+    };
+    pad.onpointerdown = (ev) => {
+      ev.preventDefault();
+      stopActiveImuPreset();
+      pad.setPointerCapture(ev.pointerId);
+      padDragging = true;
+      updateFromPad(ev);
+    };
+    pad.onpointermove = (ev) => {
+      if (padDragging) updateFromPad(ev);
+    };
+    pad.onpointerup = () => {
+      padDragging = false;
+    };
+    pad.onpointercancel = () => {
+      padDragging = false;
+    };
+
+    btnFig8.onclick = () => {
+      if (btnFig8.classList.contains("active")) {
+        stopActiveImuPreset();
+        return;
+      }
+      stopActiveImuPreset();
+      btnFig8.classList.add("active");
+      trajStatus.textContent = "figure-8";
+      trajStatus.className = "badge ok";
+      const t0 = performance.now();
+      imuMotionTimer = window.setInterval(() => {
+        const sec = (performance.now() - t0) / 1000;
+        const roll = Math.sin(sec * 2.1) * 42;
+        const pitch = Math.sin(sec * 4.2) * 28;
+        applyAttitude(pitch, roll);
+      }, 25);
+    };
+
+    (sidePanel.querySelector("#imu-flat") as HTMLButtonElement).onclick = () => {
+      stopActiveImuPreset();
+      applyAttitude(0, 0);
+    };
+
+    (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
+      stopActiveImuPreset();
+      readout.textContent = "A: 18.00, -14.00, 12.00 m/s²";
+      router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [18, -14, 12, 0] });
+      window.setTimeout(() => applyAttitude(Number(pitchInput.value), Number(rollInput.value)), 220);
+    };
+
+    trajFile.onchange = async () => {
+      const f = trajFile.files?.[0];
+      if (!f) return;
+      stopActiveImuPreset();
+      let samples: ImuSample[] = [];
+      try {
+        samples = parseImuTrajectory(await f.text());
+      } catch {
+        trajStatus.textContent = "parse err";
+        trajStatus.className = "badge err";
+        return;
+      }
+      if (samples.length === 0) {
+        trajStatus.textContent = "0 rows";
+        trajStatus.className = "badge warn";
+        return;
+      }
+      const baseTime = samples[0].timeMs;
+      const startedAt = performance.now();
+      let idx = 0;
+      trajStatus.textContent = `0/${samples.length}`;
+      trajStatus.className = "badge ok";
+      imuMotionTimer = window.setInterval(() => {
+        const elapsed = performance.now() - startedAt;
+        while (idx + 1 < samples.length && samples[idx + 1].timeMs - baseTime <= elapsed) {
+          idx++;
+        }
+        const s = samples[idx];
+        const [ax, ay, az] = s.accel;
+        readout.textContent = `A: ${ax.toFixed(2)}, ${ay.toFixed(2)}, ${az.toFixed(2)} m/s²`;
+        router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+        if (s.gyro && p.imu === "6dof") {
+          router.sendCmd({
+            type: "sensor",
+            kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY,
+            values: [s.gyro[0], s.gyro[1], s.gyro[2], 0],
+          });
+        }
+        trajStatus.textContent = `${idx + 1}/${samples.length}`;
+        if (idx >= samples.length - 1) {
+          stopImuMotion();
+          trajStatus.textContent = "done";
+          trajStatus.className = "badge";
+        }
+      }, 20);
+    };
+  }
+
+  const pwrPct = sidePanel.querySelector("#pwr-pct") as HTMLInputElement | null;
+  const pwrUsb = sidePanel.querySelector("#pwr-usb") as HTMLInputElement | null;
+  if (pwrPct && pwrUsb) {
+    const emitPower = () => {
+      const pct = Number(pwrPct.value);
+      (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${pct}%`;
+      router.sendCmd({ type: "power", batteryPercent: pct, usbConnected: pwrUsb.checked });
+    };
+    pwrPct.oninput = emitPower;
+    pwrUsb.onchange = emitPower;
+  }
 
   const gpioLevels = new Map<number, 0 | 1>();
   sidePanel.querySelectorAll<HTMLButtonElement>("[data-gpio]").forEach((btn) => {
