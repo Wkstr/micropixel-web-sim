@@ -19,6 +19,8 @@ export const SysUiHostEventType = {
   PERF_OVERLAY: 11,
   SET_WIFI: 12,
   SET_AUTO_SLEEP: 13,
+  UNINSTALL_APP: 14,
+  FORMAT_EXTERNAL_STORAGE: 15,
 } as const;
 
 export const SysUiActivePage = {
@@ -47,6 +49,7 @@ export interface SysUiAppEntry {
   title: string;
   version: string;
   sizeKib: number;
+  externalStorage?: boolean;
 }
 
 export interface SysUiDirtyRect {
@@ -146,7 +149,10 @@ export class SysUiWasmBridge {
 
   setApps(apps: SysUiAppEntry[]): void {
     const tsv = apps
-      .map((a) => `${a.id}\t${a.appId}\t${a.title.replace(/[\t\r\n]+/g, " ")}\t${a.version}\t${Math.max(1, Math.round(a.sizeKib))}`)
+      .map(
+        (a) =>
+          `${a.id}\t${a.appId}\t${a.title.replace(/[\t\r\n]+/g, " ")}\t${a.version}\t${Math.max(1, Math.round(a.sizeKib))}\t${a.externalStorage ? "1" : "0"}`,
+      )
       .join("\n");
     const bytes = encoder.encode(tsv);
     const ptr = this.ex.mp_sysui_alloc(Math.max(1, bytes.length));

@@ -207,6 +207,10 @@ html, body {
   overflow: hidden;
   background: #0a0c10;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .screen-viewport canvas {
@@ -1088,4 +1092,95 @@ body.embed-mode .devtools {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.btn-sm.danger {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 35%, var(--border));
+}
+
+.btn-sm.danger:hover {
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+  border-color: var(--err);
+}
+
+.launcher-card-wrap {
+  position: relative;
+  display: flex;
+}
+
+.launcher-card-wrap .launcher-card {
+  width: 100%;
+}
+
+.launcher-uninstall {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  border-radius: 999px;
+  background: rgba(127, 29, 29, 0.85);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.launcher-uninstall:hover {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.installed-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.storage-empty {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+
+.installed-app-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 7px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.installed-app-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.installed-app-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.installed-app-sub {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

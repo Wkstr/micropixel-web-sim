@@ -244,4 +244,76 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     step();
     expect(sysui.takeDirtyRect()).not.toBeNull();
   });
+
+  it("supports Hall card long-press App Actions, AppManagement uninstall event, and running-app guard", () => {
+    const sysui = SysUiWasmBridge.instantiate(new Uint8Array(fs.readFileSync(SYSUI_WASM_PATH)));
+    const initialApps = [
+      { id: "blocks", appId: "micropixel.blocks", title: "Juicy Blocks", version: "0.1.2", sizeKib: 686, externalStorage: false },
+      { id: "user:custom.demo", appId: "custom.demo", title: "Custom Demo", version: "1.0.0", sizeKib: 320, externalStorage: true },
+    ];
+    sysui.setApps(initialApps);
+
+    let now = 16;
+    const step = (ms = 40) => {
+      now += ms;
+      sysui.tick(now);
+    };
+    const tap = (x: number, y: number) => {
+      sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 1, x, y);
+      step(40);
+      sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 1, x, y);
+      step(40);
+      step(60);
+    };
+
+    step();
+    step();
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.HALL);
+
+    // 1. Long-press Hall card 1 (col 1: x=40+226+21..+226 -> center 400, y=310) -> opens App Actions sheet
+    sysui.drainHostEvents();
+    sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 2, 400, 310);
+    for (let i = 0; i < 16; i++) step(40); // 640 ms hold > LVGL long-press threshold
+    sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 2, 400, 310);
+    step(80);
+    step(120);
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.APP_MANAGEMENT);
+
+    // 2. Tap Uninstall in Actions sheet (center 400, 1110) -> opens Confirmation sheet
+    tap(400, 1110);
+    step(120);
+    expect(sysui.drainHostEvents().some((e) => e.type === SysUiHostEventType.UNINSTALL_APP)).toBe(false);
+
+    // 3. Tap Uninstall in Confirmation sheet (center 400, 1110) -> emits UNINSTALL_APP for app index 1
+    tap(400, 1110);
+    const uninstallEv = sysui.drainHostEvents().find((e) => e.type === SysUiHostEventType.UNINSTALL_APP);
+    expect(uninstallEv).toBeDefined();
+    expect(uninstallEv?.arg0).toBe(1);
+
+    // 4. Host updates app list -> returns cleanly to Hall with 1 remaining app
+    sysui.setApps([initialApps[0]]);
+    step(40);
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.HALL);
+
+    // 5. Uninstalling a currently suspended/running app via Settings -> App Management works cleanly
+    sysui.setRunningApp(0);
+    step(40);
+    sysui.drainHostEvents();
+    tap(668, 106); // Open Settings
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.SYSTEM_MENU);
+    tap(400, 812); // Open App Management
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.APP_MANAGEMENT);
+    tap(400, 240); // Tap first System Storage row (blocks)
+    for (let i = 0; i < 8; i++) step(30);
+    tap(400, 1110); // Tap Uninstall in Actions sheet
+    for (let i = 0; i < 8; i++) step(30);
+    tap(400, 1110); // Confirm Uninstall
+    const secondUninstallEv = sysui.drainHostEvents().find((e) => e.type === SysUiHostEventType.UNINSTALL_APP);
+    expect(secondUninstallEv).toBeDefined();
+    expect(secondUninstallEv?.arg0).toBe(0);
+    sysui.setRunningApp(-1);
+    sysui.setApps([]);
+    step(40);
+    expect(sysui.getActivePage()).toBe(SysUiActivePage.APP_MANAGEMENT);
+  });
 });

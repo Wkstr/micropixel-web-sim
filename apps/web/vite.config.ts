@@ -12,6 +12,7 @@ function micropixelArtifactsPlugin(): Plugin {
     if (!fs.existsSync(filePath)) return false;
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res.setHeader("Cache-Control", "no-store");
     fs.createReadStream(filePath).pipe(res);
     return true;
   };

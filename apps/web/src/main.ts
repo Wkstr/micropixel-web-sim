@@ -8,10 +8,10 @@ import {
   SensorKind,
   SysUiActivePage,
   TouchPhase,
+  findPackageCoverAsset,
   getBoardProfile,
   listBoardProfiles,
   loadAppBuffer,
-  loadSingleWasm,
   type AbiTraceEntry,
   type AppDiagnostic,
   type BoardProfile,
@@ -34,6 +34,19 @@ import {
   type ImuSample,
   type Mat3,
 } from "./shell/imu-trajectory.js";
+import {
+  DEFAULT_SYSTEM_SETTINGS,
+  clearInstalledApps,
+  clearKvSnapshot,
+  clearSystemSettings,
+  deleteInstalledApp,
+  listInstalledApps,
+  loadSystemSettings,
+  saveInstalledApp,
+  saveSystemSettings,
+  type PersistedSystemSettings,
+  type StoredInstalledApp,
+} from "./shell/storage-idb.js";
 import { SysUiController, type SysUiCatalogApp } from "./shell/sysui-controller.js";
 import "./ui/styles.css";
 
@@ -64,6 +77,18 @@ interface BuiltinAppCatalogItem {
   sizeBytes?: number;
 }
 
+interface AppCatalogEntry {
+  id: string;
+  appId: string;
+  title: string;
+  version: string;
+  sizeBytes: number;
+  externalStorage: boolean;
+  packageUrl?: string;
+  coverUrl?: string;
+  storedApp?: StoredInstalledApp;
+}
+
 const APP_BADGE_META: Record<string, { icon: string; tag: string; accent: string }> = {
   blocks: { icon: "▦", tag: "Game", accent: "#f59e0b" },
   snake: { icon: "◈", tag: "Game", accent: "#84cc16" },
@@ -85,20 +110,26 @@ if (isEmbed) document.body.classList.add("embed-mode");
 let currentBoard: BoardProfile = getBoardProfile(params.get("board") ?? DEFAULT_BOARD_ID);
 let currentPkg: LoadedAppPackage | null = null;
 let currentCatalogId: string | null = null;
-let catalogItems: BuiltinAppCatalogItem[] = [];
+let builtinCatalogItems: BuiltinAppCatalogItem[] = [];
+let installedUserApps: StoredInstalledApp[] = [];
+let hiddenBuiltinAppIds = new Set<string>();
+let catalogItems: AppCatalogEntry[] = [];
+let settingsLoaded = false;
+let saveSettingsTimer = 0;
 let screenOn = true;
-let brightness = 85;
-let volumePercent = 80;
+let brightness = DEFAULT_SYSTEM_SETTINGS.brightness;
+let volumePercent = DEFAULT_SYSTEM_SETTINGS.volumePercent;
+let mutedState = DEFAULT_SYSTEM_SETTINGS.muted;
 let batteryPercent = 85;
 let batteryCharging = true;
-let wifiEnabled = true;
-let autoSleepEnabled = true;
-let autoSleepMinutes = 5;
+let wifiEnabled = DEFAULT_SYSTEM_SETTINGS.wifiEnabled;
+let autoSleepEnabled = DEFAULT_SYSTEM_SETTINGS.autoSleepEnabled;
+let autoSleepMinutes = DEFAULT_SYSTEM_SETTINGS.autoSleepMinutes;
 let lastUserActivityMs = performance.now();
 let sleepingSuspendedGuest = false;
 let rebooting = false;
-let perfOverlayEnabled = false;
-let sysuiThemeMode = 0;
+let perfOverlayEnabled = DEFAULT_SYSTEM_SETTINGS.perfOverlayEnabled;
+let sysuiThemeMode = DEFAULT_SYSTEM_SETTINGS.themeMode;
 let defaultCjkFontBytes: Uint8Array | null = null;
 let customFontUploaded = false;
 let suspended = false;
@@ -211,12 +242,111 @@ for (const evName of ["pointerdown", "pointermove", "pointerup", "pointercancel"
 }
 const presenter = new CanvasPresenter(mainCanvas, overlayCanvas, dimLayer);
 
+function collectSystemSettings(): PersistedSystemSettings {
+  return {
+    locale: localeSelect.value || DEFAULT_SYSTEM_SETTINGS.locale,
+    themeMode: sysuiThemeMode,
+    brightness,
+    volumePercent,
+    muted: mutedState,
+    wifiEnabled,
+    autoSleepEnabled,
+    autoSleepMinutes,
+    perfOverlayEnabled,
+    hiddenBuiltinAppIds: Array.from(hiddenBuiltinAppIds),
+  };
+}
+
+function persistSystemSettings(immediate = false): void {
+  if (!settingsLoaded) return;
+  if (immediate) {
+    clearTimeout(saveSettingsTimer);
+    saveSettingsTimer = 0;
+    void saveSystemSettings(collectSystemSettings());
+    return;
+  }
+  if (saveSettingsTimer !== 0) clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = window.setTimeout(() => {
+    saveSettingsTimer = 0;
+    void saveSystemSettings(collectSystemSettings());
+  }, 120);
+}
+
+function rebuildCatalogItems(): void {
+  const builtins: AppCatalogEntry[] = builtinCatalogItems
+    .filter((item) => !hiddenBuiltinAppIds.has(item.id))
+    .map((item) => ({
+      id: item.id,
+      appId: item.appId ?? `micropixel.${item.id}`,
+      title: item.title,
+      version: item.version ?? "0.1.0",
+      sizeBytes: item.sizeBytes ?? 256 * 1024,
+      externalStorage: false,
+      packageUrl: item.packageUrl,
+      coverUrl: item.coverUrl,
+    }));
+  const userApps: AppCatalogEntry[] = installedUserApps.map((app) => ({
+    id: app.id,
+    appId: app.appId,
+    title: app.title,
+    version: app.version,
+    sizeBytes: app.sizeBytes,
+    externalStorage: true,
+    storedApp: app,
+  }));
+  catalogItems = [...builtins, ...userApps];
+  if (currentCatalogId) {
+    runningCatalogIndex = catalogItems.findIndex((a) => a.id === currentCatalogId);
+  } else {
+    runningCatalogIndex = -1;
+  }
+}
+
+function renderAppSelect(): void {
+  const prevValue = currentCatalogId ?? appSelect.value;
+  appSelect.innerHTML = `<option value="">-- Apps (${catalogItems.length}) --</option>`;
+  const userEntries = catalogItems.filter((a) => a.externalStorage);
+  const builtinEntries = catalogItems.filter((a) => !a.externalStorage);
+
+  const appendGroup = (label: string, entries: AppCatalogEntry[]) => {
+    if (entries.length === 0) return;
+    const grp = document.createElement("optgroup");
+    grp.label = label;
+    for (const item of entries) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.title;
+      grp.appendChild(opt);
+    }
+    appSelect.appendChild(grp);
+  };
+
+  if (userEntries.length > 0) {
+    appendGroup(`Installed Apps (${userEntries.length})`, userEntries);
+    appendGroup(`Built-in Apps (${builtinEntries.length})`, builtinEntries);
+  } else {
+    for (const item of builtinEntries) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.title;
+      appSelect.appendChild(opt);
+    }
+  }
+
+  if (prevValue && catalogItems.some((a) => a.id === prevValue)) {
+    appSelect.value = prevValue;
+  } else {
+    appSelect.value = "";
+  }
+}
+
 function syncUrlParams(): void {
   if (location.protocol === "file:") return;
   const next = new URLSearchParams(location.search);
   next.set("board", currentBoard.id);
-  if (currentCatalogId) {
-    next.set("app", currentCatalogId);
+  const activeEntry = currentCatalogId ? catalogItems.find((a) => a.id === currentCatalogId) : undefined;
+  if (activeEntry && !activeEntry.externalStorage) {
+    next.set("app", activeEntry.id);
   } else {
     next.delete("app");
   }
@@ -249,24 +379,42 @@ function renderLauncher(): void {
     <div class="launcher-grid">
       ${catalogItems
         .map((item) => {
-          const meta = APP_BADGE_META[item.id] ?? { icon: "◆", tag: "App", accent: "#0f766e" };
+          const meta = APP_BADGE_META[item.id] ?? {
+            icon: item.title.trim().charAt(0).toUpperCase() || "◆",
+            tag: item.externalStorage ? "User" : "App",
+            accent: item.externalStorage ? "#0ea5e9" : "#0f766e",
+          };
           return `
-            <button class="launcher-card" data-app-id="${escapeHtml(item.id)}" type="button">
-              <span class="launcher-icon" style="--card-accent:${meta.accent}">${meta.icon}</span>
-              <span class="launcher-card-title">${escapeHtml(item.title)}</span>
-              <span class="launcher-card-tag">${meta.tag}</span>
-            </button>
+            <div class="launcher-card-wrap">
+              <button class="launcher-card" data-app-id="${escapeHtml(item.id)}" type="button">
+                <span class="launcher-icon" style="--card-accent:${meta.accent}">${escapeHtml(meta.icon)}</span>
+                <span class="launcher-card-title">${escapeHtml(item.title)}</span>
+                <span class="launcher-card-tag">${escapeHtml(meta.tag)}</span>
+              </button>
+              ${
+                item.externalStorage
+                  ? `<button class="launcher-uninstall" data-uninstall-id="${escapeHtml(item.id)}" type="button" title="Uninstall ${escapeHtml(item.title)}">×</button>`
+                  : ""
+              }
+            </div>
           `;
         })
         .join("")}
     </div>
-    <div class="launcher-footer">Click an app to launch · Drop .wasm / .mpxsim anywhere</div>
+    <div class="launcher-footer">Click an app to launch · Drop .wasm / .mpxsim to install</div>
   `;
 
   launcherEl.querySelectorAll<HTMLButtonElement>("[data-app-id]").forEach((btn) => {
     btn.onclick = () => {
       const item = catalogItems.find((a) => a.id === btn.dataset.appId);
       if (item) void launchCatalogItem(item);
+    };
+  });
+  launcherEl.querySelectorAll<HTMLButtonElement>("[data-uninstall-id]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const idx = catalogItems.findIndex((a) => a.id === btn.dataset.uninstallId);
+      if (idx >= 0) void uninstallCatalogApp(idx, true);
     };
   });
 }
@@ -369,6 +517,15 @@ const router = new HostRouter(currentBoard, presenter, {
     window.setTimeout(() => deviceShell.classList.remove("shaking"), durationMs);
   },
   onExit(exitCode, diagnostic: AppDiagnostic | null) {
+    if (runningCatalogIndex >= 0) {
+      sysui.restoreDefaultCover(runningCatalogIndex);
+      sysui.setRunningApp(-1);
+    }
+    runningCatalogIndex = -1;
+    currentCatalogId = null;
+    suspended = false;
+    btnSuspend.textContent = "Suspend";
+    btnSuspend.classList.remove("active");
     if (diagnostic) {
       statusBadge.textContent = `err: ${diagnostic.code}`;
       statusBadge.className = "badge err";
@@ -464,22 +621,26 @@ const sysui = new SysUiController(presenter, {
     const val = sidePanel.querySelector("#val-bright") as HTMLElement | null;
     if (rng) rng.value = String(percent);
     if (val) val.textContent = `${percent}%`;
+    persistSystemSettings();
   },
   onSetVolume(percent) {
     volumePercent = percent;
-    router.setVolume(percent, btnMute.classList.contains("active"));
+    router.setVolume(percent, mutedState);
     const rng = sidePanel.querySelector("#rng-vol") as HTMLInputElement | null;
     const val = sidePanel.querySelector("#val-vol") as HTMLElement | null;
     if (rng) rng.value = String(percent);
     if (val) val.textContent = `${percent}%`;
+    persistSystemSettings();
   },
   onSetLocale(tag) {
     localeSelect.value = tag;
     router.setLocale(tag);
+    persistSystemSettings(true);
   },
   onSetTheme(themeMode) {
     sysuiThemeMode = themeMode;
     presenter.setPerfHud({ themeMode });
+    persistSystemSettings(true);
   },
   onSetPerfOverlay(enabled) {
     perfOverlayEnabled = enabled;
@@ -487,11 +648,13 @@ const sysui = new SysUiController(presenter, {
       visible: enabled && (!sysui.isActive() || !sysui.isShowingUi()),
       themeMode: sysuiThemeMode,
     });
+    persistSystemSettings(true);
   },
   onSetWifi(enabled) {
     wifiEnabled = enabled;
     const chk = sidePanel.querySelector("#pwr-wifi") as HTMLInputElement | null;
     if (chk) chk.checked = enabled;
+    persistSystemSettings(true);
   },
   onSetAutoSleep(enabled, timeoutMinutes) {
     autoSleepEnabled = enabled;
@@ -504,6 +667,13 @@ const sysui = new SysUiController(presenter, {
       sel.value = String(autoSleepMinutes);
       sel.disabled = !enabled;
     }
+    persistSystemSettings(true);
+  },
+  onUninstallApp(appIndex) {
+    void uninstallCatalogApp(appIndex, false);
+  },
+  onFormatExternalStorage() {
+    void formatExternalStorageApps();
   },
   onPowerOff() {
     enterSleep("Power Off");
@@ -624,20 +794,322 @@ function rebootD1001(): void {
 
 function buildSysUiCatalogApps(): SysUiCatalogApp[] {
   return catalogItems.map((item) => {
-    const meta = APP_BADGE_META[item.id] ?? { icon: "◆", tag: "App", accent: "#0f766e" };
+    const meta = APP_BADGE_META[item.id] ?? {
+      icon: item.title.trim().charAt(0).toUpperCase() || "◆",
+      tag: item.externalStorage ? "User" : "App",
+      accent: item.externalStorage ? "#0ea5e9" : "#0f766e",
+    };
     return {
       id: item.id,
-      appId: item.appId ?? `micropixel.${item.id}`,
+      appId: item.appId,
       title: item.title,
-      version: item.version ?? "0.1.0",
-      sizeKib: Math.max(1, Math.round((item.sizeBytes ?? 256 * 1024) / 1024)),
+      version: item.version,
+      sizeKib: Math.max(1, Math.round(item.sizeBytes / 1024)),
+      externalStorage: item.externalStorage,
       packageUrl: item.packageUrl,
       coverUrl: item.coverUrl,
+      coverBytes: item.storedApp?.coverBytes,
+      coverMime: item.storedApp?.coverMime,
       icon: meta.icon,
       tag: meta.tag,
       accent: meta.accent,
     };
   });
+}
+
+function renderStorageCard(): void {
+  const card = sidePanel.querySelector("#storage-apps-card") as HTMLElement | null;
+  if (!card) return;
+  const userCount = installedUserApps.length;
+  const userKib = installedUserApps.reduce((acc, a) => acc + Math.max(1, Math.round(a.sizeBytes / 1024)), 0);
+  const hiddenCount = hiddenBuiltinAppIds.size;
+
+  card.innerHTML = `
+    <h4>Storage &amp; Installed Apps <span id="storage-apps-badge" class="badge ${userCount > 0 ? "ok" : ""}">${userCount} user · ${userKib} KiB</span></h4>
+    <div id="installed-apps-list" class="installed-apps-list">
+      ${
+        userCount === 0
+          ? `<div class="storage-empty">Drop or open any <code>.mpxsim</code> / <code>.wasm</code> file to install it persistently into App Hall.</div>`
+          : installedUserApps
+              .map(
+                (app) => `
+          <div class="installed-app-row" data-user-app-id="${escapeHtml(app.id)}">
+            <div class="installed-app-meta">
+              <div class="installed-app-title">${escapeHtml(app.title)}</div>
+              <div class="installed-app-sub">${escapeHtml(app.appId)} · v${escapeHtml(app.version)} · ${Math.max(1, Math.round(app.sizeBytes / 1024))} KiB</div>
+            </div>
+            <button class="btn-sm" data-launch-user-app="${escapeHtml(app.id)}" type="button" title="Launch ${escapeHtml(app.title)}">Run</button>
+            <button class="btn-sm danger" data-remove-user-app="${escapeHtml(app.id)}" type="button" title="Uninstall ${escapeHtml(app.title)}">×</button>
+          </div>
+        `,
+              )
+              .join("")
+      }
+    </div>
+    <div class="row" style="margin-top:6px;margin-bottom:0;gap:6px;">
+      ${
+        hiddenCount > 0
+          ? `<button id="btn-restore-builtins" class="btn-sm" style="flex:1;" type="button">Restore Built-ins (${hiddenCount})</button>`
+          : ""
+      }
+      <button id="btn-reset-settings" class="btn-sm" style="flex:1;" type="button" title="Reset persisted theme, language, brightness, volume, and power settings">Reset Settings</button>
+    </div>
+  `;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-launch-user-app]").forEach((btn) => {
+    btn.onclick = () => {
+      const entry = catalogItems.find((a) => a.id === btn.dataset.launchUserApp);
+      if (entry) void launchCatalogItem(entry);
+    };
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-remove-user-app]").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = catalogItems.findIndex((a) => a.id === btn.dataset.removeUserApp);
+      if (idx >= 0) void uninstallCatalogApp(idx, true);
+    };
+  });
+  const btnRestore = card.querySelector("#btn-restore-builtins") as HTMLButtonElement | null;
+  if (btnRestore) {
+    btnRestore.onclick = () => {
+      void restoreHiddenBuiltinApps();
+    };
+  }
+  const btnResetSettings = card.querySelector("#btn-reset-settings") as HTMLButtonElement | null;
+  if (btnResetSettings) {
+    btnResetSettings.onclick = () => {
+      void resetSystemSettingsToDefaults();
+    };
+  }
+}
+
+function refreshCatalogEverywhere(syncSysUi = true): void {
+  rebuildCatalogItems();
+  renderAppSelect();
+  renderLauncher();
+  renderStorageCard();
+  if (syncSysUi && sysui.isReady()) {
+    sysui.setApps(buildSysUiCatalogApps());
+    sysui.setRunningApp(runningCatalogIndex);
+  }
+}
+
+async function installAndLaunchAppFile(bytes: Uint8Array, fileName: string): Promise<void> {
+  const pkg = loadAppBuffer(bytes, fileName);
+  const cover = findPackageCoverAsset(pkg);
+  const id = `user:${pkg.appId}`;
+  const existing = installedUserApps.find((a) => a.id === id);
+  const record: StoredInstalledApp = {
+    id,
+    appId: pkg.appId,
+    title: pkg.title,
+    version: pkg.version,
+    fileName,
+    sizeBytes: bytes.byteLength,
+    installedAt: existing?.installedAt ?? Date.now(),
+    packageBytes: new Uint8Array(bytes),
+    coverBytes: cover ? new Uint8Array(cover.bytes) : undefined,
+    coverMime: cover ? (cover.format === "jpeg" ? "image/jpeg" : "image/png") : undefined,
+  };
+
+  await saveInstalledApp(record);
+  const nextList = installedUserApps.filter((a) => a.id !== id);
+  nextList.push(record);
+  nextList.sort((a, b) => a.installedAt - b.installedAt || a.title.localeCompare(b.title));
+  installedUserApps = nextList;
+
+  refreshCatalogEverywhere(true);
+
+  const entry = catalogItems.find((a) => a.id === id);
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: pkg.appId,
+    message: `Installed ${pkg.title} (${Math.max(1, Math.round(bytes.byteLength / 1024))} KiB) to Extension Storage.`,
+  });
+  scheduleDevtoolsRender();
+
+  if (entry) {
+    await launchCatalogItem(entry, pkg);
+  }
+}
+
+function stopActiveGuestSessionQuietly(): void {
+  router.terminate();
+  router.setPresenterPaused(false);
+  if (runningCatalogIndex >= 0) {
+    sysui.restoreDefaultCover(runningCatalogIndex);
+    sysui.setRunningApp(-1);
+  }
+  runningCatalogIndex = -1;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
+  currentPkg = null;
+  currentCatalogId = null;
+  suspended = false;
+  btnSuspend.textContent = "Suspend";
+  btnSuspend.classList.remove("active");
+  btnControl.classList.remove("active");
+  presenter.setPerfHud({ visible: false });
+  appSelect.value = "";
+  fpsPill.textContent = "0 FPS";
+  statusBadge.textContent = sysui.isActive() ? "hall" : "idle";
+  statusBadge.className = "badge";
+}
+
+async function uninstallCatalogApp(appIndex: number, fromExternalUi: boolean): Promise<void> {
+  const entry = catalogItems[appIndex];
+  if (!entry) return;
+
+  const isTargetRunning =
+    currentCatalogId === entry.id ||
+    runningCatalogIndex === appIndex ||
+    (currentPkg !== null && currentPkg.appId === entry.appId);
+  if (isTargetRunning) {
+    if (fromExternalUi && (!sysui.isActive() || !sysui.isShowingUi())) {
+      returnHome();
+    } else {
+      stopActiveGuestSessionQuietly();
+    }
+  }
+
+  if (entry.externalStorage) {
+    installedUserApps = installedUserApps.filter((a) => a.id !== entry.id);
+    await deleteInstalledApp(entry.id);
+  } else {
+    hiddenBuiltinAppIds.add(entry.id);
+    clearTimeout(saveSettingsTimer);
+    saveSettingsTimer = 0;
+    await saveSystemSettings(collectSystemSettings());
+  }
+  await clearKvSnapshot(currentBoard.id, entry.appId);
+  refreshCatalogEverywhere(true);
+  syncUrlParams();
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: entry.appId,
+    message: `Uninstalled ${entry.title} (${entry.appId}) and cleared saved app data.`,
+  });
+  scheduleDevtoolsRender();
+}
+
+async function formatExternalStorageApps(): Promise<void> {
+  const runningEntry = runningCatalogIndex >= 0 ? catalogItems[runningCatalogIndex] : undefined;
+  if (runningEntry?.externalStorage) {
+    stopActiveGuestSessionQuietly();
+  }
+  const removed = [...installedUserApps];
+  installedUserApps = [];
+  await clearInstalledApps();
+  for (const app of removed) {
+    await clearKvSnapshot(currentBoard.id, app.appId);
+  }
+  refreshCatalogEverywhere(true);
+  syncUrlParams();
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: `Formatted Extension Storage (${removed.length} user app${removed.length === 1 ? "" : "s"} removed).`,
+  });
+  scheduleDevtoolsRender();
+}
+
+async function restoreHiddenBuiltinApps(): Promise<void> {
+  hiddenBuiltinAppIds.clear();
+  clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = 0;
+  await saveSystemSettings(collectSystemSettings());
+  refreshCatalogEverywhere(true);
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: "Restored all built-in apps to System Storage.",
+  });
+  scheduleDevtoolsRender();
+}
+
+function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
+  localeSelect.value = settings.locale;
+  sysuiThemeMode = settings.themeMode;
+  brightness = settings.brightness;
+  volumePercent = settings.volumePercent;
+  mutedState = settings.muted;
+  wifiEnabled = settings.wifiEnabled;
+  autoSleepEnabled = settings.autoSleepEnabled;
+  autoSleepMinutes = settings.autoSleepMinutes;
+  perfOverlayEnabled = settings.perfOverlayEnabled;
+  hiddenBuiltinAppIds = new Set(settings.hiddenBuiltinAppIds);
+
+  btnMute.classList.toggle("active", mutedState);
+  btnMute.textContent = mutedState ? "Unmute" : "Mute";
+  router.setLocale(settings.locale);
+  router.setVolume(volumePercent, mutedState);
+  presenter.setBrightness(brightness, screenOn);
+  presenter.setPerfHud({
+    visible: perfOverlayEnabled && (!sysui.isActive() || !sysui.isShowingUi()),
+    themeMode: sysuiThemeMode,
+  });
+
+  const rngBright = sidePanel.querySelector("#rng-bright") as HTMLInputElement | null;
+  const valBright = sidePanel.querySelector("#val-bright") as HTMLElement | null;
+  if (rngBright) rngBright.value = String(brightness);
+  if (valBright) valBright.textContent = `${brightness}%`;
+
+  const rngVol = sidePanel.querySelector("#rng-vol") as HTMLInputElement | null;
+  const valVol = sidePanel.querySelector("#val-vol") as HTMLElement | null;
+  if (rngVol) rngVol.value = String(volumePercent);
+  if (valVol) valVol.textContent = `${volumePercent}%`;
+
+  const pwrWifi = sidePanel.querySelector("#pwr-wifi") as HTMLInputElement | null;
+  if (pwrWifi) pwrWifi.checked = wifiEnabled;
+
+  const pwrAutoSleep = sidePanel.querySelector("#pwr-autosleep") as HTMLInputElement | null;
+  const pwrAutoSleepMin = sidePanel.querySelector("#pwr-autosleep-min") as HTMLSelectElement | null;
+  if (pwrAutoSleep) pwrAutoSleep.checked = autoSleepEnabled;
+  if (pwrAutoSleepMin) {
+    pwrAutoSleepMin.value = String(autoSleepMinutes);
+    pwrAutoSleepMin.disabled = !autoSleepEnabled;
+  }
+
+  if (sysui.isReady()) {
+    sysui.setTheme(sysuiThemeMode);
+    sysui.setLocale(settings.locale);
+    sysui.setStatusState({
+      batteryPercent,
+      charging: batteryCharging,
+      brightnessPercent: brightness,
+      volumePercent,
+      wifiConnected: wifiEnabled,
+    });
+    sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
+    sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
+    sysui.setPerfOverlay(perfOverlayEnabled);
+  }
+}
+
+async function resetSystemSettingsToDefaults(): Promise<void> {
+  await clearSystemSettings();
+  applySystemSettingsToUi({ ...DEFAULT_SYSTEM_SETTINGS, hiddenBuiltinAppIds: [] });
+  refreshCatalogEverywhere(true);
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: "Reset persisted system settings and restored built-in apps to defaults.",
+  });
+  scheduleDevtoolsRender();
 }
 
 async function ensureDefaultCjkFont(): Promise<void> {
@@ -661,6 +1133,7 @@ async function syncBoardSysUi(startInHall: boolean): Promise<void> {
     const ok = await sysui.load();
     if (ok) {
       btnControl.hidden = false;
+      sysui.setTheme(sysuiThemeMode);
       sysui.setApps(buildSysUiCatalogApps());
       sysui.setStatusState({
         batteryPercent,
@@ -748,6 +1221,7 @@ function bindScreenPointerEvents(viewport: HTMLElement): void {
     router.injectTouch(phase, id, x, y, pressure);
   };
 
+  viewport.oncontextmenu = (ev) => ev.preventDefault();
   viewport.onpointerdown = (ev) => {
     ev.preventDefault();
     viewport.setPointerCapture(ev.pointerId);
@@ -949,7 +1423,7 @@ function renderPeripheralsPanel(): void {
     <div class="card">
       <h4>Display & Audio <span>${displayMeta}${audioMeta}</span></h4>
       <div class="row"><span>Backlight</span><input id="rng-bright" type="range" min="0" max="100" value="${brightness}" /><span id="val-bright">${brightness}%</span></div>
-      <div class="row"><span>Volume</span><input id="rng-vol" type="range" min="0" max="100" value="80" /><span id="val-vol">80%</span></div>
+      <div class="row"><span>Volume</span><input id="rng-vol" type="range" min="0" max="100" value="${volumePercent}" /><span id="val-vol">${volumePercent}%</span></div>
       <div class="row">
         <label><input id="chk-safe" type="checkbox" ${presenter.showSafeInset ? "checked" : ""}/> Safe Inset</label>
         <label><input id="chk-dirty" type="checkbox" ${presenter.showDirtyHeatmap ? "checked" : ""}/> Dirty Rects</label>
@@ -1125,6 +1599,8 @@ function renderPeripheralsPanel(): void {
     </div>`
         : ""
     }
+
+    <div id="storage-apps-card" class="card"></div>
   `;
 
   const rngBright = sidePanel.querySelector("#rng-bright") as HTMLInputElement;
@@ -1133,6 +1609,7 @@ function renderPeripheralsPanel(): void {
     (sidePanel.querySelector("#val-bright") as HTMLElement).textContent = `${brightness}%`;
     presenter.setBrightness(brightness, screenOn);
     sysui.setStatusState({ brightnessPercent: brightness });
+    persistSystemSettings();
   };
   const rngVol = sidePanel.querySelector("#rng-vol") as HTMLInputElement;
   rngVol.value = String(volumePercent);
@@ -1140,8 +1617,9 @@ function renderPeripheralsPanel(): void {
   rngVol.oninput = () => {
     volumePercent = Number(rngVol.value);
     (sidePanel.querySelector("#val-vol") as HTMLElement).textContent = `${volumePercent}%`;
-    router.setVolume(volumePercent, btnMute.classList.contains("active"));
+    router.setVolume(volumePercent, mutedState);
     sysui.setStatusState({ volumePercent });
+    persistSystemSettings();
   };
   (sidePanel.querySelector("#chk-safe") as HTMLInputElement).onchange = (ev) => {
     presenter.showSafeInset = (ev.target as HTMLInputElement).checked;
@@ -1642,6 +2120,7 @@ function renderPeripheralsPanel(): void {
       wifiEnabled = pwrWifi.checked;
       sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
       sysui.setStatusState({ wifiConnected: wifiEnabled });
+      persistSystemSettings(true);
     };
   }
 
@@ -1657,6 +2136,7 @@ function renderPeripheralsPanel(): void {
       pwrAutoSleepMin.disabled = !autoSleepEnabled;
       noteUserActivity();
       sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
+      persistSystemSettings(true);
     };
     pwrAutoSleep.onchange = syncAutoSleep;
     pwrAutoSleepMin.onchange = syncAutoSleep;
@@ -1687,6 +2167,8 @@ function renderPeripheralsPanel(): void {
       router.sendCmd({ type: "gpio", lineNumber: pin, level: next });
     };
   });
+
+  renderStorageCard();
 }
 
 // ---- Render DevTools Drawer (zero overhead when collapsed) ----
@@ -1760,16 +2242,12 @@ function escapeHtml(s: string): string {
 }
 
 // ---- Wire Controls ----
-async function loadAndRunUrl(
-  url: string,
-  label: string,
+async function launchLoadedPackage(
+  pkg: LoadedAppPackage,
   catalogId: string | null = null,
   catalogIndex = -1,
 ): Promise<void> {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
-  const bytes = new Uint8Array(await resp.arrayBuffer());
-  currentPkg = loadAppBuffer(bytes, label);
+  currentPkg = pkg;
   currentCatalogId = catalogId;
   if (runningCatalogIndex >= 0 && runningCatalogIndex !== catalogIndex) {
     sysui.restoreDefaultCover(runningCatalogIndex);
@@ -1796,10 +2274,23 @@ async function loadAndRunUrl(
   emitCurrentImuState?.();
 }
 
-async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
-  const url = item.packageUrl;
-  const needsImu = url.includes("gravity-balls") || url.includes("tilt.mpxsim");
-  const isFontBench = url.includes("font-benchmark");
+async function loadAndRunUrl(
+  url: string,
+  label: string,
+  catalogId: string | null = null,
+  catalogIndex = -1,
+): Promise<void> {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  const pkg = loadAppBuffer(bytes, label);
+  await launchLoadedPackage(pkg, catalogId, catalogIndex);
+}
+
+async function launchCatalogItem(item: AppCatalogEntry, preloadedPkg?: LoadedAppPackage): Promise<void> {
+  const hint = item.packageUrl ?? item.appId;
+  const needsImu = hint.includes("gravity-balls") || hint.includes("tilt");
+  const isFontBench = hint.includes("font-benchmark");
   const needsClaw4 =
     (needsImu && !currentBoard.peripherals.imu) ||
     (isFontBench && currentBoard.display && currentBoard.display.width === 800 && currentBoard.display.height === 1280);
@@ -1820,9 +2311,20 @@ async function launchCatalogItem(item: BuiltinAppCatalogItem): Promise<void> {
     });
     scheduleDevtoolsRender();
   }
-  appSelect.value = item.packageUrl;
+  appSelect.value = item.id;
   const idx = catalogItems.findIndex((a) => a.id === item.id);
-  await loadAndRunUrl(item.packageUrl, `${item.id}.mpxsim`, item.id, idx);
+  if (preloadedPkg) {
+    await launchLoadedPackage(preloadedPkg, item.id, idx);
+    return;
+  }
+  if (item.storedApp) {
+    const pkg = loadAppBuffer(item.storedApp.packageBytes, item.storedApp.fileName);
+    await launchLoadedPackage(pkg, item.id, idx);
+    return;
+  }
+  if (item.packageUrl) {
+    await loadAndRunUrl(item.packageUrl, `${item.id}.mpxsim`, item.id, idx);
+  }
 }
 
 function returnHome(): void {
@@ -1876,12 +2378,9 @@ appSelect.onchange = async () => {
     returnHome();
     return;
   }
-  const match = catalogItems.find((a) => a.packageUrl === appSelect.value);
+  const match = catalogItems.find((a) => a.id === appSelect.value || a.packageUrl === appSelect.value);
   if (match) {
     await launchCatalogItem(match);
-  } else {
-    const label = appSelect.options[appSelect.selectedIndex].text;
-    await loadAndRunUrl(appSelect.value, label + ".mpxsim");
   }
 };
 
@@ -1906,26 +2405,24 @@ btnControl.onclick = () => {
 
 fileApp.onchange = async () => {
   const f = fileApp.files?.[0];
+  fileApp.value = "";
   if (!f) return;
-  const bytes = new Uint8Array(await f.arrayBuffer());
-  currentPkg = loadAppBuffer(bytes, f.name);
-  currentCatalogId = null;
-  if (runningCatalogIndex >= 0) {
-    sysui.restoreDefaultCover(runningCatalogIndex);
-    sysui.setRunningApp(-1);
+  try {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    await installAndLaunchAppFile(bytes, f.name);
+  } catch (err) {
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: 0,
+      level: 4,
+      source: "host",
+      appId: "",
+      message: `Failed to install ${f.name}: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    statusBadge.textContent = "install err";
+    statusBadge.className = "badge err";
+    scheduleDevtoolsRender();
   }
-  runningCatalogIndex = -1;
-  savedSuspendedGuestFrame = null;
-  savedGuestFrameForStatus = null;
-  appSelect.value = "";
-  setLauncherVisible(false);
-  if (sysui.isActive()) {
-    sysui.enterForeground();
-  }
-  router.setPresenterPaused(false);
-  syncUrlParams();
-  await router.launchApp(currentPkg);
-  emitCurrentImuState?.();
 };
 
 fileFont.onchange = async () => {
@@ -1941,6 +2438,7 @@ fileFont.onchange = async () => {
 localeSelect.onchange = async () => {
   router.setLocale(localeSelect.value);
   sysui.setLocale(localeSelect.value);
+  persistSystemSettings(true);
   if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
 };
 
@@ -2019,10 +2517,10 @@ btnRecord.onclick = async () => {
 };
 
 btnMute.onclick = () => {
-  const muted = btnMute.classList.toggle("active");
-  btnMute.textContent = muted ? "Unmute" : "Mute";
-  const vol = Number((sidePanel.querySelector("#rng-vol") as HTMLInputElement | null)?.value ?? 80);
-  router.setVolume(vol, muted);
+  mutedState = btnMute.classList.toggle("active");
+  btnMute.textContent = mutedState ? "Unmute" : "Mute";
+  router.setVolume(volumePercent, mutedState);
+  persistSystemSettings(true);
 };
 
 btnPeripherals.onclick = () => {
@@ -2117,24 +2615,21 @@ stage.ondrop = async (ev) => {
     if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
     return;
   }
-  currentPkg = file.name.endsWith(".wasm") ? loadSingleWasm(bytes, file.name) : loadAppBuffer(bytes, file.name);
-  currentCatalogId = null;
-  if (runningCatalogIndex >= 0) {
-    sysui.restoreDefaultCover(runningCatalogIndex);
-    sysui.setRunningApp(-1);
+  try {
+    await installAndLaunchAppFile(bytes, file.name);
+  } catch (err) {
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: 0,
+      level: 4,
+      source: "host",
+      appId: "",
+      message: `Failed to install ${file.name}: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    statusBadge.textContent = "install err";
+    statusBadge.className = "badge err";
+    scheduleDevtoolsRender();
   }
-  runningCatalogIndex = -1;
-  savedSuspendedGuestFrame = null;
-  savedGuestFrameForStatus = null;
-  appSelect.value = "";
-  setLauncherVisible(false);
-  if (sysui.isActive()) {
-    sysui.enterForeground();
-  }
-  router.setPresenterPaused(false);
-  syncUrlParams();
-  await router.launchApp(currentPkg);
-  emitCurrentImuState?.();
 };
 
 window.addEventListener("resize", () => scheduleLayoutBoardShell());
@@ -2144,31 +2639,39 @@ if (typeof ResizeObserver !== "undefined") {
 
 // ---- Bootstrap ----
 async function init(): Promise<void> {
+  // Restore persisted system settings and user-installed apps from IndexedDB before first render
+  const [savedSettings, savedUserApps] = await Promise.all([loadSystemSettings(), listInstalledApps()]);
+  const urlLocale = params.get("locale");
+  const initialSettings: PersistedSystemSettings = {
+    ...savedSettings,
+    locale: urlLocale && ["en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"].includes(urlLocale) ? urlLocale : savedSettings.locale,
+  };
+  installedUserApps = savedUserApps;
+  applySystemSettingsToUi(initialSettings);
+  settingsLoaded = true;
+
   await renderBoardShell();
   renderPeripheralsPanel();
 
   // Discover built-in 11 apps catalog if built into /artifacts/apps/catalog.json
   const requestedApp = params.get("app");
   const appUrl = params.get("appUrl");
-  let initialAppMatch: BuiltinAppCatalogItem | undefined;
+  let initialAppMatch: AppCatalogEntry | undefined;
   try {
     const catResp = await fetch("./artifacts/apps/catalog.json");
     if (catResp.ok) {
       const cat = (await catResp.json()) as { apps: BuiltinAppCatalogItem[] };
-      catalogItems = cat.apps;
-      for (const item of cat.apps) {
-        const opt = document.createElement("option");
-        opt.value = item.packageUrl;
-        opt.textContent = item.title;
-        appSelect.appendChild(opt);
-      }
-      renderLauncher();
-      if (requestedApp) {
-        initialAppMatch = cat.apps.find((a) => a.id === requestedApp || a.packageUrl.includes(requestedApp));
-      }
+      builtinCatalogItems = cat.apps;
     }
   } catch {
     // Catalog optional during standalone dev
+  }
+
+  refreshCatalogEverywhere(false);
+  if (requestedApp) {
+    initialAppMatch = catalogItems.find(
+      (a) => a.id === requestedApp || a.appId === requestedApp || (a.packageUrl?.includes(requestedApp) ?? false),
+    );
   }
 
   // Auto-sleep idle watchdog for D1001

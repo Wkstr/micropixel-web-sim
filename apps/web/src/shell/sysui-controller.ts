@@ -16,8 +16,10 @@ import {
 import type { CanvasPresenter } from "./canvas-presenter.js";
 
 export interface SysUiCatalogApp extends SysUiAppEntry {
-  packageUrl: string;
+  packageUrl?: string;
   coverUrl?: string;
+  coverBytes?: Uint8Array;
+  coverMime?: string;
   icon: string;
   tag: string;
   accent: string;
@@ -34,6 +36,8 @@ export interface SysUiCallbacks {
   onSetPerfOverlay?(enabled: boolean): void;
   onSetWifi?(enabled: boolean): void;
   onSetAutoSleep?(enabled: boolean, timeoutMinutes: number): void;
+  onUninstallApp?(appIndex: number): void;
+  onFormatExternalStorage?(): void;
   onOpenStatusLayer(overForeground: boolean): void;
   onCloseStatusLayer(returnToForeground: boolean): void;
   onPowerOff(): void;
@@ -197,7 +201,7 @@ export class SysUiController {
     if (this.bridge) return true;
     try {
       if (!this.wasmBytes) {
-        const resp = await fetch(url);
+        const resp = await fetch(url, { cache: "no-store" });
         if (!resp.ok) return false;
         this.wasmBytes = new Uint8Array(await resp.arrayBuffer());
       }
@@ -249,10 +253,15 @@ export class SysUiController {
   private async loadRealCovers(apps: SysUiCatalogApp[], gen: number): Promise<void> {
     await Promise.allSettled(
       apps.map(async (app, idx) => {
-        if (!app.coverUrl) return;
-        const resp = await fetch(app.coverUrl);
-        if (!resp.ok || gen !== this.coverLoadGen || !this.bridge) return;
-        const blob = await resp.blob();
+        let blob: Blob | null = null;
+        if (app.coverBytes && app.coverBytes.byteLength > 0) {
+          blob = new Blob([app.coverBytes as BlobPart], { type: app.coverMime || "image/png" });
+        } else if (app.coverUrl) {
+          const resp = await fetch(app.coverUrl);
+          if (!resp.ok || gen !== this.coverLoadGen || !this.bridge) return;
+          blob = await resp.blob();
+        }
+        if (!blob) return;
         const decoded = await decodeImageBlob(blob);
         if (!decoded) return;
         if (gen !== this.coverLoadGen || !this.bridge) {
@@ -301,7 +310,11 @@ export class SysUiController {
     }
     this.syncClockAndStatus();
     if (this.active && this.isShowingUi()) {
-      this.stepAndPresent(true);
+      if (this.stepping) {
+        this.bridge.tick(performance.now());
+      } else {
+        this.stepAndPresent(true);
+      }
     }
     void this.loadRealCovers(apps, gen);
   }
@@ -345,6 +358,16 @@ export class SysUiController {
   setLocale(localeTag: string): void {
     if (!this.bridge) return;
     this.bridge.setLocale(localeTag);
+    if (this.active && this.isShowingUi()) {
+      this.stepAndPresent(true);
+    }
+  }
+
+  setTheme(mode: number): void {
+    this.themeMode = Math.max(0, Math.min(2, Math.round(mode)));
+    if (!this.bridge) return;
+    this.bridge.setTheme(this.themeMode);
+    this.recompositeCoversForTheme();
     if (this.active && this.isShowingUi()) {
       this.stepAndPresent(true);
     }
@@ -553,6 +576,12 @@ export class SysUiController {
             break;
           case SysUiHostEventType.SET_AUTO_SLEEP:
             this.callbacks.onSetAutoSleep?.(ev.arg0 !== 0, ev.arg1);
+            break;
+          case SysUiHostEventType.UNINSTALL_APP:
+            this.callbacks.onUninstallApp?.(ev.arg0);
+            break;
+          case SysUiHostEventType.FORMAT_EXTERNAL_STORAGE:
+            this.callbacks.onFormatExternalStorage?.();
             break;
           case SysUiHostEventType.POWER_OFF:
             this.callbacks.onPowerOff();

@@ -59,6 +59,8 @@ enum HostEventType : uint32_t {
     kHostEventPerfOverlay = 11U,     // arg0 = 0/1
     kHostEventSetWifi = 12U,         // arg0 = enabled (0/1)
     kHostEventSetAutoSleep = 13U,    // arg0 = enabled (0/1), arg1 = minutes
+    kHostEventUninstallApp = 14U,    // arg0 = app_index
+    kHostEventFormatExternalStorage = 15U,  // arg0 = 0
 };
 
 struct HostEvent {
@@ -85,6 +87,7 @@ struct StoredAppEntry {
     std::string title;
     std::string version;
     uint32_t size_kib{128U};
+    bool external_storage{false};
     std::vector<uint8_t> cover_rgb888;
     uint32_t cover_w{};
     uint32_t cover_h{};
@@ -168,6 +171,7 @@ struct SysUiRuntime {
     std::vector<StoredAppEntry> apps;
     int32_t running_app_index{-1};
     ActivePage active_page{ActivePage::kHall};
+    bool app_actions_from_hall{false};
     bool status_layer_open{};
     bool status_layer_over_foreground{};
     bool foreground_touch_forwarded{};
@@ -255,6 +259,14 @@ struct SysUiRuntime {
         return {.total_percent = total, .core_count = 2U, .per_core_percent = {sys_core, guest_core}};
     }
 
+    uint32_t TotalAppsSizeKib() const {
+        uint32_t total = 0U;
+        for (const auto& app : apps) {
+            total += app.size_kib;
+        }
+        return total;
+    }
+
     StatusLayerModel BuildStatusLayerModel() const {
         StatusLayerModel m{};
         m.idle_power_action = idle_action;
@@ -262,8 +274,9 @@ struct SysUiRuntime {
         m.memory_total_kib = 32768U;
         m.sram_used_kib = std::min<uint32_t>(512U, 180U + (guest_fps > 0U ? 36U : 0U));
         m.sram_total_kib = 512U;
-        m.storage_used_kib = 7800U;
-        m.storage_total_kib = 24576U;
+        const uint32_t total_kib = TotalAppsSizeKib();
+        m.storage_used_kib = total_kib > 0U ? total_kib : 7800U;
+        m.storage_total_kib = 24576U + 65536U;
         m.battery_percent = battery_percent;
         m.brightness_percent = brightness_percent;
         m.volume_percent = volume_percent;
@@ -331,22 +344,32 @@ struct SysUiRuntime {
         return m;
     }
 
-    AppManagementModel BuildAppManagementModel() const {
+    AppManagementModel BuildAppManagementModel(uint32_t action_app_index = kMaxHallApps) const {
         AppManagementModel m{};
         m.app_count = std::min<uint32_t>(static_cast<uint32_t>(apps.size()), kMaxHallApps);
-        uint32_t used_kib = 0U;
+        uint32_t system_used_kib = 0U;
+        uint32_t external_used_kib = 0U;
         for (uint32_t i = 0U; i < m.app_count; ++i) {
             m.apps[i].app_id = apps[i].app_id.c_str();
             m.apps[i].display_name = apps[i].title.c_str();
             m.apps[i].version = apps[i].version.c_str();
             m.apps[i].bundle_size_kib = apps[i].size_kib;
-            used_kib += apps[i].size_kib;
+            m.apps[i].external_storage = apps[i].external_storage;
+            if (apps[i].external_storage) {
+                external_used_kib += apps[i].size_kib;
+            } else {
+                system_used_kib += apps[i].size_kib;
+            }
         }
-        m.storage_used_kib = used_kib;
-        m.storage_total_kib = 24576U;
-        m.system_storage = {used_kib, 24576U};
+        m.external_storage_status = ExternalStorageStatus::kReady;
+        m.system_storage = {system_used_kib, 24576U};
+        m.external_storage = {external_used_kib, 65536U};
+        m.storage_used_kib = system_used_kib + external_used_kib;
+        m.storage_total_kib = 24576U + 65536U;
         m.launch_available = true;
-        m.uninstall_available = false;
+        m.uninstall_available = true;
+        m.format_available = true;
+        m.action_app_index = action_app_index;
         return m;
     }
 
@@ -393,6 +416,10 @@ struct SysUiRuntime {
                 break;
             case ActivePage::kAppManagement:
                 sys_ui->LeaveAppManagement();
+                if (app_actions_from_hall) {
+                    app_actions_from_hall = false;
+                    sys_ui->LeaveHall();
+                }
                 break;
             case ActivePage::kWifiSettings:
                 sys_ui->LeaveWifiSettings();
@@ -561,10 +588,39 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
         case SystemUiActionType::kCloseAppearance:
         case SystemUiActionType::kCloseSystemInformation:
         case SystemUiActionType::kClosePowerManagement:
-        case SystemUiActionType::kCloseAppManagement:
         case SystemUiActionType::kCloseWifiSettings:
         case SystemUiActionType::kCloseRemoteControl: {
             ShowSystemMenuPage(false);
+            break;
+        }
+        case SystemUiActionType::kCloseAppManagement: {
+            if (app_actions_from_hall) {
+                app_actions_from_hall = false;
+                sys_ui->LeaveAppManagement();
+                active_page = ActivePage::kHall;
+                ShowHallPage();
+            } else {
+                ShowSystemMenuPage(false);
+            }
+            break;
+        }
+        case SystemUiActionType::kOpenAppActions: {
+            if (action.app_index < apps.size() && active_page == ActivePage::kHall) {
+                app_actions_from_hall = true;
+                active_page = ActivePage::kAppManagement;
+                AppManagementModel m = BuildAppManagementModel(action.app_index);
+                (void)sys_ui->ShowAppManagement(m, ActionSinkCallback, this);
+            }
+            break;
+        }
+        case SystemUiActionType::kUninstallInstalledApp: {
+            if (action.app_index < apps.size()) {
+                PushHostEvent(kHostEventUninstallApp, action.app_index);
+            }
+            break;
+        }
+        case SystemUiActionType::kFormatExternalStorage: {
+            PushHostEvent(kHostEventFormatExternalStorage);
             break;
         }
         case SystemUiActionType::kSetThemeMode: {
@@ -747,7 +803,7 @@ void OnVolumeApplied(uint8_t percent) {
     Rt().PushHostEvent(kHostEventSetVolume, percent);
 }
 
-// Tiny zero-dependency line parser: each line is `id\tapp_id\ttitle\tversion\tsize_kib`
+// Tiny zero-dependency line parser: each line is `id\tapp_id\ttitle\tversion\tsize_kib[\texternal]`
 void ParseAppsTsv(SysUiRuntime& rt, const char* data, uint32_t len) {
     rt.apps.clear();
     std::string text(data, len);
@@ -760,7 +816,7 @@ void ParseAppsTsv(SysUiRuntime& rt, const char* data, uint32_t len) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
 
-        std::array<std::string, 5U> cols{};
+        std::array<std::string, 6U> cols{};
         size_t col_idx = 0U;
         size_t start = 0U;
         while (col_idx < cols.size()) {
@@ -779,6 +835,7 @@ void ParseAppsTsv(SysUiRuntime& rt, const char* data, uint32_t len) {
         entry.title = cols[2].empty() ? cols[0] : cols[2];
         entry.version = cols[3].empty() ? "0.1.0" : cols[3];
         entry.size_kib = cols[4].empty() ? 256U : static_cast<uint32_t>(std::strtoul(cols[4].c_str(), nullptr, 10));
+        entry.external_storage = (!cols[5].empty() && cols[5] != "0");
         rt.apps.push_back(std::move(entry));
     }
 }
@@ -835,8 +892,26 @@ __attribute__((export_name("mp_sysui_set_apps_tsv"))) void mp_sysui_set_apps_tsv
     SysUiRuntime& rt = Rt();
     if (!rt.initialized || tsv == nullptr) return;
     ParseAppsTsv(rt, tsv, len);
+    if (rt.running_app_index >= static_cast<int32_t>(rt.apps.size())) {
+        rt.running_app_index = -1;
+    }
     if (rt.active_page == ActivePage::kHall) {
         rt.ShowHallPage();
+    } else if (rt.active_page == ActivePage::kAppManagement) {
+        rt.sys_ui->LeaveAppManagement();
+        if (rt.app_actions_from_hall) {
+            rt.app_actions_from_hall = false;
+            rt.active_page = ActivePage::kHall;
+            rt.ShowHallPage();
+        } else {
+            AppManagementModel m = rt.BuildAppManagementModel();
+            (void)rt.sys_ui->ShowAppManagement(m, ActionSinkCallback, &rt);
+        }
+    } else if (rt.active_page == ActivePage::kSystemMenu) {
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+    }
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
     }
 }
 

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Browser-level E2E regression suite for Seeed reTerminal D1001 (800x1280 portrait).
 
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SNAKE_MPXSIM_PATH = path.resolve(THIS_DIR, "../artifacts/apps/snake.mpxsim");
 
 const D1001_W = 800;
 const D1001_H = 1280;
@@ -284,6 +289,101 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
 
     await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 10_000 });
     await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Persists user-installed .mpxsim apps, LVGL uninstall, and system settings across reloads", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.locator("#status-badge")).toHaveText("hall");
+    await expect(page.locator("#storage-apps-badge")).toContainText("0 user");
+
+    // 1. Modify system settings (locale, brightness, volume, Wi-Fi, Auto-Sleep)
+    await page.locator("#locale-select").selectOption("zh-CN");
+    await page.locator("#rng-bright").fill("42");
+    await page.locator("#rng-bright").dispatchEvent("input");
+    await page.locator("#rng-vol").fill("55");
+    await page.locator("#rng-vol").dispatchEvent("input");
+    await page.locator("#pwr-wifi").uncheck();
+    await page.locator("#pwr-autosleep-min").selectOption("15");
+    // Wait past 120ms settings debounce so IndexedDB write commits
+    await page.waitForTimeout(250);
+
+    // 2. Install a real .mpxsim package via Open App input -> persists to Extension Storage & launches
+    await page.locator("#file-app").setInputFiles(SNAKE_MPXSIM_PATH);
+    await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
+    await expect(page.locator("#storage-apps-badge")).toContainText("1 user");
+    await expect(page.locator("#installed-apps-list")).toContainText("Juicy Snake");
+
+    // Return to Hall cleanly before reloading
+    await page.locator("#app-select").selectOption("");
+    await expect(page.locator("#status-badge")).toHaveText("hall");
+
+    // 3. Reload browser and verify BOTH settings and installed user app survived via IndexedDB
+    await page.reload();
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
+    await expect(page.locator("#locale-select")).toHaveValue("zh-CN");
+    await expect(page.locator("#rng-bright")).toHaveValue("42");
+    await expect(page.locator("#val-bright")).toHaveText("42%");
+    await expect(page.locator("#rng-vol")).toHaveValue("55");
+    await expect(page.locator("#val-vol")).toHaveText("55%");
+    await expect(page.locator("#pwr-wifi")).not.toBeChecked();
+    await expect(page.locator("#pwr-autosleep-min")).toHaveValue("15");
+    await expect(page.locator("#storage-apps-badge")).toContainText("1 user");
+    await expect(page.locator("#installed-apps-list")).toContainText("Juicy Snake");
+
+    // 4. Launch persisted user app from IndexedDB after reload, suspend it via Home,
+    //    then uninstall it directly via LVGL Settings -> App Management (even while suspended!)
+    await page.locator("[data-launch-user-app]").first().click();
+    await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
+    await page.locator("#btn-home").click();
+    await expect(page.locator("#status-badge")).toHaveText(/^(paused|suspended)$/);
+    await page.waitForTimeout(350);
+
+    // Open Settings -> App Management -> tap Extension Storage user app row (y=220) -> Uninstall -> Confirm
+    await tapLogical(page, 668, 106);
+    await page.waitForTimeout(250);
+    await tapLogical(page, 400, 812);
+    await page.waitForTimeout(250);
+    await tapLogical(page, 400, 220);
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 1110);
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 1110);
+    await expect(page.locator("#storage-apps-badge")).toContainText("0 user · 0 KiB");
+    await expect(page.locator("#status-badge")).toHaveText("hall");
+
+    // Return to Hall via Home button and test Hall card long-press uninstall on built-in card 0
+    await page.locator("#btn-home").click();
+    await page.waitForTimeout(350);
+    const card0 = await toClientCoords(page, 150, 310);
+    await page.mouse.move(card0.x, card0.y);
+    await page.mouse.down();
+    await page.waitForTimeout(680);
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 1110); // Uninstall in Actions sheet
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 1110); // Confirm Uninstall
+    await expect(page.locator("#btn-restore-builtins")).toContainText("Restore Built-ins (1)");
+    await page.waitForTimeout(200);
+
+    await page.reload();
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
+    await expect(page.locator("#storage-apps-badge")).toContainText("0 user · 0 KiB");
+    await expect(page.locator("#btn-restore-builtins")).toContainText("Restore Built-ins (1)");
+
+    // 7. Reset Settings restores all defaults and built-in apps
+    await page.locator("#btn-reset-settings").click();
+    await expect(page.locator("#locale-select")).toHaveValue("en");
+    await expect(page.locator("#rng-bright")).toHaveValue("85");
+    await expect(page.locator("#rng-vol")).toHaveValue("80");
+    await expect(page.locator("#pwr-wifi")).toBeChecked();
+    await expect(page.locator("#pwr-autosleep-min")).toHaveValue("5");
+    await expect(page.locator("#btn-restore-builtins")).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });

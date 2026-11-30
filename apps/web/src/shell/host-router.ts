@@ -110,7 +110,7 @@ export class HostRouter {
 
   async ensureCoreLoaded(url = "./artifacts/micropixel-core.wasm"): Promise<Uint8Array> {
     if (this.coreWasmBytes) return this.coreWasmBytes;
-    const resp = await fetch(url);
+    const resp = await fetch(url, { cache: "no-store" });
     if (!resp.ok) {
       throw new Error(`Failed to fetch micropixel-core.wasm (${resp.status}). Run 'pnpm run build:core' first.`);
     }
@@ -365,7 +365,7 @@ export class HostRouter {
           }
           break;
         case "exit":
-          clearInterval(this.watchdogTimer);
+          this.terminate();
           this.callbacks.onExit(m.exitCode, m.diagnostic);
           break;
       }
