@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "apps": {
+    "blocks": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "8807fceb86d524bbbca27eb098db31305eec85f1623e9d2678537196ce636e99",
+        "active": "8807fceb86d524bbbca27eb098db31305eec85f1623e9d2678537196ce636e99"
+      }
+    },
+    "chinese-demo": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "9158f1ab269eae8324e1e2eb0f169144ea686aae5406290a8990db787e1ff0de",
+        "active": "9158f1ab269eae8324e1e2eb0f169144ea686aae5406290a8990db787e1ff0de"
+      }
+    },
+    "font-benchmark": {
+      "boardId": "metalio-claw4",
+      "captures": {
+        "boot": "b5f1b1bcee206dc4f52b56df0282ff4690d58b6afd22fff4a99c782a2111c47a"
+      }
+    },
+    "gravity-balls": {
+      "boardId": "metalio-claw4",
+      "captures": {
+        "boot": "e0fd7668e00526b03d75e2e91491d18adce9dd2cbc79ff577ab894f2f0947d62"
+      }
+    },
+    "jump-jump": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "0ed8aa4f552d1960f3134a8445efd8136b1828a69eddce8325ca4b99d60cab48",
+        "active": "7a80929d446fad368cf648c424e3ba5998f4ab1d2e61b068bc770c1665304f21"
+      }
+    },
+    "maze-evil": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "def8ec50916058a8571045c2388ca599be15909568955e5288beee2a5b238844"
+      }
+    },
+    "polygon-benchmark": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "final": "268b1b512391ceea38dc50e6f8460b72700108b567ae300d52220d80d45dec7e"
+      }
+    },
+    "sdk-demo": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "0579e2332951382034b042cf04d24274aa99c2c39e219f2a4db55e889b78b32d",
+        "active": "de754052ea78c0534ddcbe66c8f9ec6e1e20fd6941a9c92f69bbfe4712233fc4"
+      }
+    },
+    "snake": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "317d73885b465128ea5976512d965057f467aae33df1819a60137a103582fb2b",
+        "active": "317d73885b465128ea5976512d965057f467aae33df1819a60137a103582fb2b"
+      }
+    },
+    "tilt": {
+      "boardId": "metalio-claw4",
+      "captures": {
+        "boot": "b0a310110f6936322a8c518a07973d47347a3ea8bcbfbef7eb98bd1691562e98",
+        "tilted": "b0a310110f6936322a8c518a07973d47347a3ea8bcbfbef7eb98bd1691562e98"
+      }
+    },
+    "tomb-explorer": {
+      "boardId": "reterminal-d1001",
+      "captures": {
+        "boot": "a4df438ccb4e0271e93930485d64cb509932b22725b144b6a726c0ca31e98523"
+      }
+    }
+  }
+}

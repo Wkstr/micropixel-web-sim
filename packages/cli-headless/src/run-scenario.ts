@@ -93,6 +93,22 @@ export async function runHeadlessScenario(options: {
 
   const { exitCode, diagnostic } = await host.runApp(options.pkg);
   const snap = host.getSnapshot();
+
+  // If the app rendered frames and exited cleanly before any scheduled screenshot fired (e.g. benchmarks),
+  // capture the final rendered framebuffer so golden-frame verification always has deterministic coverage.
+  if (driver.captures.length === 0 && snap.graphics.frameCount > 0) {
+    const rgba = host.core.copyFullRgba();
+    if (rgba) {
+      driver.captures.push({
+        id: "final",
+        width: host.core.width,
+        height: host.core.height,
+        rgba,
+        sha256: sha256Hex(rgba),
+      });
+    }
+  }
+
   const failures = [...driver.failures];
 
   if (options.spec.expectExitCode !== undefined && options.spec.expectExitCode !== null) {

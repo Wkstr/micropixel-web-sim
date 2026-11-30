@@ -12,6 +12,17 @@ const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "../../..");
 const DEFAULT_CORE_WASM = path.join(REPO_ROOT, "artifacts/micropixel-core.wasm");
 const DEFAULT_APPS_DIR = path.join(REPO_ROOT, "artifacts/apps");
+const DEFAULT_GOLDEN_FILE = path.join(REPO_ROOT, "packages/cli-headless/golden-frames.json");
+
+interface GoldenBaselineEntry {
+  boardId: string;
+  captures: Record<string, string>;
+}
+
+interface GoldenBaselineFile {
+  schemaVersion: number;
+  apps: Record<string, GoldenBaselineEntry>;
+}
 
 function scenarioForApp(appName: string): ScenarioSpec {
   // Apps that require IMU (tilt, gravity-balls) or fixed display table (font-benchmark) run on metalio-claw4 (720x720 + IMU);
@@ -62,12 +73,18 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   let corePath = DEFAULT_CORE_WASM;
   let appsDir = DEFAULT_APPS_DIR;
+  let goldenPath = DEFAULT_GOLDEN_FILE;
+  let updateGolden = false;
+  let checkGolden = true;
   let outRoot: string | undefined;
   const filters: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--core") corePath = args[++i];
     else if (args[i] === "--apps-dir") appsDir = args[++i];
+    else if (args[i] === "--golden") goldenPath = args[++i];
+    else if (args[i] === "--update-golden") updateGolden = true;
+    else if (args[i] === "--no-golden") checkGolden = false;
     else if (args[i] === "--out") outRoot = args[++i];
     else filters.push(args[i]);
   }
@@ -78,6 +95,11 @@ async function main(): Promise<void> {
   if (!fs.existsSync(appsDir)) {
     throw new Error(`Missing apps directory at ${appsDir}`);
   }
+
+  const golden: GoldenBaselineFile =
+    !updateGolden && fs.existsSync(goldenPath)
+      ? (JSON.parse(fs.readFileSync(goldenPath, "utf-8")) as GoldenBaselineFile)
+      : { schemaVersion: 1, apps: {} };
 
   const coreWasmBytes = new Uint8Array(fs.readFileSync(corePath));
   const files = fs
@@ -100,15 +122,49 @@ async function main(): Promise<void> {
     const outDir = outRoot ? path.join(outRoot, app.name) : undefined;
     const verdict = await runHeadlessScenario({ coreWasmBytes, pkg, spec, outDir });
     const ms = Math.round(performance.now() - t0);
-    // Clean exit (0) or clean Stop is expected; trap/crash fails
-    const ok = verdict.passed && (verdict.exitCode === 0 || verdict.exitCode === null);
+
+    const captureMap: Record<string, string> = {};
+    for (const c of verdict.captures) {
+      captureMap[c.id] = c.sha256;
+    }
+
+    const failures = [...verdict.failures];
+    if (verdict.captures.length === 0) {
+      failures.push("No frame captured");
+    }
+
+    if (updateGolden) {
+      golden.apps[app.name] = { boardId: verdict.boardId, captures: captureMap };
+    } else if (checkGolden && fs.existsSync(goldenPath)) {
+      const expected = golden.apps[app.name];
+      if (!expected) {
+        failures.push(`Missing golden baseline entry for '${app.name}' (run with --update-golden)`);
+      } else {
+        for (const [capId, expSha] of Object.entries(expected.captures)) {
+          const actualSha = captureMap[capId];
+          if (actualSha !== expSha) {
+            failures.push(
+              `Golden frame '${capId}' mismatch: expected ${expSha.slice(0, 12)}, got ${actualSha ? actualSha.slice(0, 12) : "missing"}`,
+            );
+          }
+        }
+      }
+    }
+
+    // Clean exit (0) or clean Stop is expected; trap/crash or golden mismatch fails
+    const ok = failures.length === 0 && (verdict.exitCode === 0 || verdict.exitCode === null);
     if (ok) passed++;
     const hash = verdict.captures[0]?.sha256.slice(0, 12) ?? "none";
     const icon = ok ? "PASS" : "FAIL";
-    const extra = ok ? "" : ` failures=${JSON.stringify(verdict.failures)} exit=${verdict.exitCode}`;
+    const extra = ok ? "" : ` failures=${JSON.stringify(failures)} exit=${verdict.exitCode}`;
     console.log(
       `[${icon}] ${app.name.padEnd(20)} board=${verdict.boardId.padEnd(16)} frames=${String(verdict.frameCount).padStart(3)} (${String(ms).padStart(4)}ms) sha=${hash}${extra}`,
     );
+  }
+
+  if (updateGolden) {
+    fs.writeFileSync(goldenPath, JSON.stringify(golden, null, 2) + "\n", "utf-8");
+    console.log(`\nUpdated golden frame baselines -> ${goldenPath} (${Object.keys(golden.apps).length} apps)`);
   }
 
   console.log(`\nBuilt-in apps summary: ${passed}/${files.length} passed`);
