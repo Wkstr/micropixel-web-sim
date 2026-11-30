@@ -819,8 +819,8 @@ function renderPeripheralsPanel(): void {
         <div class="imu-accel-header">
           <span class="imu-accel-title">Acceleration (m/s²)</span>
           <div class="imu-seg" role="group" aria-label="Acceleration mode">
-            <button id="imu-mode-linear" class="active" type="button" title="Add dynamic linear acceleration on top of 3D gravity">+ Linear</button>
-            <button id="imu-mode-raw" type="button" title="Directly set raw sensor (ax, ay, az) values">Raw XYZ</button>
+            <button id="imu-mode-raw" class="active" type="button" title="Directly set total sensor (ax, ay, az) and sync 3D tilt">Total XYZ</button>
+            <button id="imu-mode-linear" type="button" title="Superimpose dynamic linear acceleration on top of fixed 3D gravity">+ Linear</button>
           </div>
         </div>
         <div class="imu-accel-grid">
@@ -837,12 +837,12 @@ function renderPeripheralsPanel(): void {
             </div>
             <div class="imu-axis-row">
               <span class="imu-axis-tag az">aZ</span>
-              <input id="imu-az-rng" type="range" min="-20" max="20" step="0.1" value="0" />
-              <input id="imu-az-num" class="imu-axis-num" type="number" step="0.1" min="-40" max="40" value="0" />
+              <input id="imu-az-rng" type="range" min="-20" max="20" step="0.1" value="9.8" />
+              <input id="imu-az-num" class="imu-axis-num" type="number" step="0.1" min="-40" max="40" value="9.8" />
             </div>
           </div>
           <div class="imu-push-wrap">
-            <div id="imu-push-pad" class="imu-push-pad" title="Drag to push screen X/Y acceleration (intuitive screen direction)">
+            <div id="imu-push-pad" class="imu-push-pad" title="Drag to tilt D1001 in 3D (screen-intuitive XY tilt)">
               <svg class="imu-push-vec" viewBox="0 0 82 82" aria-hidden="true">
                 <line id="imu-push-line" x1="41" y1="41" x2="41" y2="41" stroke="#0f766e" stroke-width="2" stroke-linecap="round" />
               </svg>
@@ -951,14 +951,14 @@ function renderPeripheralsPanel(): void {
     const trajStatus = sidePanel.querySelector("#imu-traj-status") as HTMLElement;
 
     let currentMat: Mat3 = eulerToMatrix(0, 0, 0);
-    let accelMode: "linear" | "raw" = "linear";
+    let accelMode: "linear" | "raw" = "raw";
     let linearAccel: [number, number, number] = [0, 0, 0];
-    let rawAccel: [number, number, number] = [0, 0, 9.81];
+    let rawAccel: [number, number, number] = [0, 0, 9.80665];
     let zeroGHeld = false;
     let lastEmitMs = performance.now();
     let gyroDecayTimer = 0;
 
-    const PUSH_MAX_MS2 = 16;
+    const MAX_JOYSTICK_TILT_RAD = (80 * Math.PI) / 180;
 
     const fmtSigned = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
     const fmtOne = (v: number) => {
@@ -974,10 +974,23 @@ function renderPeripheralsPanel(): void {
     };
 
     const renderDeviceTransform = () => {
-      // Visually jolt the 3D D1001 model slightly in response to dynamic linear acceleration
-      const jx = accelMode === "linear" && !zeroGHeld ? Math.max(-14, Math.min(14, -linearAccel[0] * 0.7)) : 0;
-      const jy = accelMode === "linear" && !zeroGHeld ? Math.max(-14, Math.min(14, linearAccel[1] * 0.7)) : 0;
-      const prefix = jx !== 0 || jy !== 0 ? `translate3d(${jx.toFixed(1)}px,${jy.toFixed(1)}px,0) ` : "";
+      // Visually jolt the 3D D1001 model when linear acceleration is overlaid or total |a| exceeds 1g
+      let jx = 0;
+      let jy = 0;
+      if (!zeroGHeld) {
+        if (accelMode === "linear") {
+          jx = Math.max(-14, Math.min(14, -linearAccel[0] * 0.7));
+          jy = Math.max(-14, Math.min(14, linearAccel[1] * 0.7));
+        } else {
+          const mag = Math.hypot(rawAccel[0], rawAccel[1], rawAccel[2]);
+          if (mag > 10.6) {
+            const excess = Math.min(12, (mag - 9.80665) * 0.7);
+            jx = (-rawAccel[0] / mag) * excess;
+            jy = (rawAccel[1] / mag) * excess;
+          }
+        }
+      }
+      const prefix = Math.abs(jx) > 0.1 || Math.abs(jy) > 0.1 ? `translate3d(${jx.toFixed(1)}px,${jy.toFixed(1)}px,0) ` : "";
       device3dEl.style.transform = `${prefix}${matrixToCssTransform(currentMat)}`;
     };
 
@@ -991,12 +1004,21 @@ function renderPeripheralsPanel(): void {
       if (skipNum !== ayNum) ayNum.value = fmtOne(src[1]);
       if (skipNum !== azNum) azNum.value = fmtOne(src[2]);
 
-      // Update circular XY Screen-Push joystick visual (-ax = screen right, +ay = screen down)
-      const nx = Math.max(-1, Math.min(1, -src[0] / PUSH_MAX_MS2));
-      const ny = Math.max(-1, Math.min(1, src[1] / PUSH_MAX_MS2));
-      const len = Math.hypot(nx, ny);
-      const cx = len > 1 ? nx / len : nx;
-      const cy = len > 1 ? ny / len : ny;
+      // Sync circular XY Tilt joystick puck to current 3D gravity vector (-ax = screen right, +ay = screen down)
+      const gVec = matrixToAccel(currentMat);
+      const gMag = Math.hypot(gVec[0], gVec[1], gVec[2]) || 1;
+      const ux = gVec[0] / gMag;
+      const uy = gVec[1] / gMag;
+      const uz = gVec[2] / gMag;
+      const sinT = Math.hypot(ux, uy);
+      let cx = 0;
+      let cy = 0;
+      if (sinT > 1e-4) {
+        const theta = Math.atan2(sinT, Math.max(0, uz));
+        const r = Math.min(1, theta / MAX_JOYSTICK_TILT_RAD);
+        cx = (-ux / sinT) * r;
+        cy = (uy / sinT) * r;
+      }
       const px = 41 + cx * 32;
       const py = 41 + cy * 32;
       pushPuck.style.left = `${px}px`;
@@ -1030,7 +1052,7 @@ function renderPeripheralsPanel(): void {
 
     const applyMatrix = (
       nextMat: Mat3,
-      opts?: { presetId?: string; skipInputSync?: HTMLInputElement; zeroGyro?: boolean; keepRaw?: boolean },
+      opts?: { presetId?: string; skipInputSync?: HTMLInputElement; skipAccelNum?: HTMLInputElement; zeroGyro?: boolean; keepRaw?: boolean },
     ) => {
       const now = performance.now();
       const dtSec = Math.max(0.016, (now - lastEmitMs) / 1000);
@@ -1057,8 +1079,8 @@ function renderPeripheralsPanel(): void {
       if (accelMode === "raw" && !opts?.keepRaw) {
         const g = matrixToAccel(currentMat);
         rawAccel = [g[0], g[1], g[2]];
-        syncAccelInputs();
       }
+      syncAccelInputs(opts?.skipAccelNum);
       emitSensors(gyro, !opts?.zeroGyro);
     };
 
@@ -1087,7 +1109,7 @@ function renderPeripheralsPanel(): void {
         // Reflect direction of raw acceleration vector on the 3D D1001 model!
         const dir = accelToEuler(ax, ay, az);
         if (dir) {
-          applyMatrix(eulerToMatrix(dir.alpha, dir.beta, dir.gamma), { zeroGyro: true, keepRaw: true });
+          applyMatrix(eulerToMatrix(dir.alpha, dir.beta, dir.gamma), { zeroGyro: true, keepRaw: true, skipAccelNum: skipNum });
         } else {
           emitSensors([0, 0, 0]);
         }
@@ -1132,19 +1154,30 @@ function renderPeripheralsPanel(): void {
     ayNum.oninput = () => onAxisNumber(ayNum);
     azNum.oninput = () => onAxisNumber(azNum);
 
-    // Circular XY Screen-Push joystick (drag right -> screen right / -aX, drag down -> screen down / +aY)
+    // Circular XY Tilt Joystick: smoothly tilts the 3D D1001 device in screen-intuitive directions
+    // (drag right -> tilts right edge down -> balls go right; drag down -> tilts bottom edge down -> balls go down)
     let pushDragging = false;
     const updateFromPushPad = (ev: PointerEvent) => {
       const rect = pushPad.getBoundingClientRect();
       const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
-      const len = Math.hypot(nx, ny);
-      const cx = len > 1 ? nx / len : nx;
-      const cy = len > 1 ? ny / len : ny;
-      const targetAx = -cx * PUSH_MAX_MS2;
-      const targetAy = cy * PUSH_MAX_MS2;
-      const targetAz = accelMode === "linear" ? linearAccel[2] : rawAccel[2];
-      applyAccelValues(targetAx, targetAy, targetAz);
+      const rawLen = Math.hypot(nx, ny);
+      const r = Math.min(1, rawLen);
+      if (r < 1e-4) {
+        applyMatrix(eulerToMatrix(0, 0, 0), { presetId: "display-up" });
+        return;
+      }
+      const cx = (nx / rawLen) * r;
+      const cy = (ny / rawLen) * r;
+      const theta = r * MAX_JOYSTICK_TILT_RAD;
+      const sinT = Math.sin(theta);
+      const ux = -(cx / r) * sinT;
+      const uy = (cy / r) * sinT;
+      const uz = Math.cos(theta);
+      const dir = accelToEuler(ux, uy, uz);
+      if (dir) {
+        applyMatrix(eulerToMatrix(dir.alpha, dir.beta, dir.gamma));
+      }
     };
     pushPad.onpointerdown = (ev) => {
       ev.preventDefault();
@@ -1160,12 +1193,7 @@ function renderPeripheralsPanel(): void {
       if (!pushDragging) return;
       pushDragging = false;
       if (springChk.checked) {
-        if (accelMode === "linear") {
-          applyAccelValues(0, 0, linearAccel[2]);
-        } else {
-          const g = matrixToAccel(currentMat);
-          applyAccelValues(0, 0, g[2]);
-        }
+        applyMatrix(eulerToMatrix(0, 0, 0), { presetId: "display-up" });
       }
     };
     pushPad.onpointerup = releasePushPad;
@@ -1198,10 +1226,10 @@ function renderPeripheralsPanel(): void {
       zeroGHeld = false;
       btnZeroG.classList.remove("active");
       linearAccel = [0, 0, 0];
-      if (accelMode === "raw") {
-        accelMode = "linear";
-        btnModeLinear.classList.add("active");
-        btnModeRaw.classList.remove("active");
+      if (accelMode !== "raw") {
+        accelMode = "raw";
+        btnModeRaw.classList.add("active");
+        btnModeLinear.classList.remove("active");
       }
       const pr = ORIENTATION_PRESETS.find((x) => x.id === presetSelect.value) ?? ORIENTATION_PRESETS[0];
       applyMatrix(eulerToMatrix(pr.alpha, pr.beta, pr.gamma), { presetId: pr.id, zeroGyro: true });
@@ -1280,6 +1308,7 @@ function renderPeripheralsPanel(): void {
 
     (sidePanel.querySelector("#imu-shake") as HTMLButtonElement).onclick = () => {
       stopActiveImuPreset();
+      const prevMode = accelMode;
       if (accelMode !== "linear") setAccelMode("linear");
       const t0 = performance.now();
       const durationMs = 380;
@@ -1290,8 +1319,12 @@ function renderPeripheralsPanel(): void {
         if (elapsed >= durationMs) {
           stopActiveImuPreset();
           linearAccel = [0, 0, 0];
-          syncAccelInputs();
-          emitSensors([0, 0, 0]);
+          if (prevMode === "raw") {
+            setAccelMode("raw");
+          } else {
+            syncAccelInputs();
+            emitSensors([0, 0, 0]);
+          }
           return;
         }
         const env = 1 - elapsed / durationMs;
