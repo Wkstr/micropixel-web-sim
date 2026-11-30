@@ -41,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
         [sys.executable, "core/build_core.py", "--micropixel-root", mp_root, "--verify", *extra_force],
     )
     run_step(
+        "Build & verify D1001 LVGL 9.6 micropixel-sysui.wasm",
+        [sys.executable, "sysui/build_sysui.py", "--micropixel-root", mp_root, "--verify", *extra_force],
+    )
+    run_step(
         "Build & package built-in .mpxsim apps",
         [sys.executable, "core/build_builtin_apps.py", "--micropixel-root", mp_root, *extra_force],
     )

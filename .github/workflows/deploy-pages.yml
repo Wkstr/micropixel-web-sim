@@ -43,6 +43,7 @@ jobs:
           test -f apps/web/dist/index.html
           test -f apps/web/dist/coi-serviceworker.js
           test -f apps/web/dist/artifacts/micropixel-core.wasm
+          test -f apps/web/dist/artifacts/micropixel-sysui.wasm
           test -f apps/web/dist/artifacts/apps/catalog.json
 
       - name: Setup Pages

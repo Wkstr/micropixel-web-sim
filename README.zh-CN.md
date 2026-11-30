@@ -13,10 +13,10 @@
 ## 核心特性
 
 - **原生 Guest Wasm 沙箱执行**：在独立 Web Worker 中原生运行 `.wasm` / `.mpxsim` 应用（主路径 `SharedArrayBuffer` + `Atomics.wait`，静态托管由 `coi-serviceworker.js` 自动激活并支持 WebAssembly JSPI 回退），内置 3000 ms Watchdog 死循环强杀。
+- **真机同源 LVGL 9.6 D1001 系统 UI**：`artifacts/micropixel-sysui.wasm` 直接编译自 MicroPixel `portrait_800x1280` 的真实 `SquareSystemUi`（3 列应用大厅、顶部下拉控制中心、系统设置、3 套主题、5 语言切换，以及底部上滑/Home 挂起返回大厅——保留实时画面缩略图与零状态丢失秒级恢复）。
 - **同源渲染与音频内核**：`artifacts/micropixel-core.wasm` 由 MicroPixel 真机零 ESP 依赖 C++23 源码直接编译，完整复用 `GuestScene`、`AppSurfaceCompositor`、`SoftwarePixelCompositor`、全部 10 种 DirectSurface `raster_kernels`、字体光栅化与 4 波形 `AudioMixer`。
-- **多板型数据驱动切换**：内置 10 款带屏板型配置（支持圆形/圆角物理遮罩、安全区参考线及板级外设差异）+ `null` 无头门禁板型。
-- **开箱即用的调试工具**：支持 Suspend/Resume（冻结单调时钟）、虚拟 IMU/GPIO/电池/震动马达/游戏手柄、PNG 截图、60 FPS 录屏、IndexedDB 私有 KV 持久化（严格复现 `runtime_nvs` 配额）以及按需采样的 DevTools（Console、ABI Trace、FPS/脏区热力图、配额诊断）。
-- **确定性无头测试**：通过 `@micropixel/cli-headless` 在 Node.js 中执行确定性场景剧本与帧哈希校验。
+- **D1001 外设仿真与调试工具**：内置 LSM6DS3TR-C 6 轴 IMU 二维倾角交互面板（含 8 字形轨迹与 CSV/JSON 轨迹回放）、Suspend/Resume（冻结单调时钟）、虚拟 GPIO/电池/震动马达/游戏手柄、PNG 截图、60 FPS 录屏、IndexedDB 私有 KV 持久化（严格复现 `runtime_nvs` 配额）及按需采样的 DevTools。
+- **确定性无头测试**：通过 `@micropixel/cli-headless` 在 Node.js 中执行确定性场景剧本与 11 个内置应用的 SHA-256 黄金帧回归校验。
 
 ## 支持板型
 
@@ -104,8 +104,9 @@ pnpm run test:conformance
 ├── apps/web/                 # 浏览器前端（Vite、Web Worker、AudioWorklet、板型皮肤）
 ├── packages/sim-core/        # 同构 ABI 2.0 宿主运行时（浏览器 + Node.js 共享）
 ├── packages/cli-headless/    # Node.js 确定性场景与一致性测试运行器
-├── artifacts/                # 预编译的 micropixel-core.wasm 与 11 个内置 .mpxsim
+├── artifacts/                # 预编译的 micropixel-core.wasm、micropixel-sysui.wasm 与 11 个内置 .mpxsim
 ├── core/                     # C++23 core_exports.cpp、垫片头与 WASI-SDK 构建脚本
+├── sysui/                    # D1001 LVGL 9.6 SquareSystemUi WASI-SDK 垫片与构建脚本
 ├── scripts/                  # 上游同步脚本与 ABI/板型配置生成器
 ├── server/                   # 本地 COOP/COEP HTTP 服务与 CLI 控制桥
 └── tests/                    # Python 打包与 HTTP 桥单元测试

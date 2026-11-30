@@ -26,8 +26,10 @@ import sim_bridge  # type: ignore[import-not-found]
 class PrebuiltArtifactsTest(unittest.TestCase):
     def test_prebuilt_core_and_catalog_exist(self) -> None:
         core_wasm = REPO_ROOT / "artifacts" / "micropixel-core.wasm"
+        sysui_wasm = REPO_ROOT / "artifacts" / "micropixel-sysui.wasm"
         catalog_path = REPO_ROOT / "artifacts" / "apps" / "catalog.json"
         self.assertTrue(core_wasm.is_file(), f"Missing {core_wasm}")
+        self.assertTrue(sysui_wasm.is_file(), f"Missing {sysui_wasm}")
         self.assertTrue(catalog_path.is_file(), f"Missing {catalog_path}")
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(catalog.get("apps", [])), 1)

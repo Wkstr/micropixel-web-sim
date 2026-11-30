@@ -13,10 +13,10 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 ## Highlights
 
 - **Native Guest Wasm execution**: Runs MicroPixel `.wasm` / `.mpxsim` apps inside an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path, with `coi-serviceworker.js` and automatic WebAssembly JSPI fallback) with a 3000 ms Watchdog kill switch.
+- **Real LVGL 9.6 D1001 System UI**: `artifacts/micropixel-sysui.wasm` runs MicroPixel's actual `portrait_800x1280` `SquareSystemUi` (3-column App Hall, pull-down Control Center, System Settings, 3 themes, 5-locale i18n, and Suspend-to-Hall with live frozen app thumbnails and instant resume).
 - **Pixel- and sample-accurate core**: Uses `artifacts/micropixel-core.wasm` compiled directly from MicroPixel's C++23 `GuestScene`, `AppSurfaceCompositor`, `SoftwarePixelCompositor`, all 10 DirectSurface `raster_kernels`, font rasterizer, and 4-waveform `AudioMixer`.
-- **Multi-board simulation**: Switch between 10 display-equipped board profiles (including circular/rounded bezels, safe-inset guides, and board-specific peripherals) plus a `null` headless gate.
-- **Built-in developer tools**: Suspend/Resume with frozen monotonic clock, virtual IMU/GPIO/Battery/Haptics/Gamepad controls, PNG screenshot, 60 FPS video recording, IndexedDB KV persistence (`runtime_nvs` quotas), and an on-demand DevTools drawer (Console, ABI Trace, FPS/dirty-rect heatmap, Quotas).
-- **Deterministic headless CI**: Run scripted scenarios and golden-frame checks in Node.js via `@micropixel/cli-headless`.
+- **D1001 hardware fidelity & virtual peripherals**: Interactive LSM6DS3TR-C 6-axis IMU tilt pad (plus Figure-8 preset and CSV/JSON trajectory playback), Suspend/Resume with frozen monotonic clock, GPIO/Battery/Haptics/Gamepad controls, PNG screenshot, 60 FPS video recording, IndexedDB KV persistence (`runtime_nvs` quotas), and an on-demand DevTools drawer (Console, ABI Trace, FPS/dirty-rect heatmap, Quotas).
+- **Deterministic headless CI**: Run scripted scenarios and SHA-256 golden-frame checks for all 11 built-in apps in Node.js via `@micropixel/cli-headless`.
 
 ## Supported Boards
 
@@ -104,8 +104,9 @@ pnpm run test:conformance
 ├── apps/web/                 # Browser SPA (Vite, Web Worker, AudioWorklet, board skins)
 ├── packages/sim-core/        # Isomorphic ABI 2.0 host runtime (Browser + Node.js)
 ├── packages/cli-headless/    # Deterministic Node.js scenario & conformance runner
-├── artifacts/                # Prebuilt micropixel-core.wasm and 11 .mpxsim apps
+├── artifacts/                # Prebuilt micropixel-core.wasm, micropixel-sysui.wasm, and 11 .mpxsim apps
 ├── core/                     # C++23 core_exports.cpp, shims, and WASI-SDK build scripts
+├── sysui/                    # D1001 LVGL 9.6 SquareSystemUi WASI-SDK shims & reactor build script
 ├── scripts/                  # Upstream sync & ABI/board profile generators
 ├── server/                   # Local COOP/COEP HTTP server and CLI control bridge
 └── tests/                    # Python packaging and HTTP bridge tests
