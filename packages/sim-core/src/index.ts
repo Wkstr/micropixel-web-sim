@@ -6,6 +6,7 @@ export * from "./abi/wait-channel.js";
 export * from "./abi/host.js";
 export * from "./boards/index.js";
 export * from "./core-bridge.js";
+export * from "./sysui-bridge.js";
 export * from "./wasm/validate.js";
 export * from "./services/storage.js";
 export * from "./services/peripheral-backend.js";
