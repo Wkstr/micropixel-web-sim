@@ -91,6 +91,12 @@ let brightness = 85;
 let volumePercent = 80;
 let batteryPercent = 85;
 let batteryCharging = true;
+let wifiEnabled = true;
+let autoSleepEnabled = true;
+let autoSleepMinutes = 5;
+let lastUserActivityMs = performance.now();
+let sleepingSuspendedGuest = false;
+let rebooting = false;
 let perfOverlayEnabled = false;
 let sysuiThemeMode = 0;
 let defaultCjkFontBytes: Uint8Array | null = null;
@@ -482,20 +488,139 @@ const sysui = new SysUiController(presenter, {
       themeMode: sysuiThemeMode,
     });
   },
+  onSetWifi(enabled) {
+    wifiEnabled = enabled;
+    const chk = sidePanel.querySelector("#pwr-wifi") as HTMLInputElement | null;
+    if (chk) chk.checked = enabled;
+  },
+  onSetAutoSleep(enabled, timeoutMinutes) {
+    autoSleepEnabled = enabled;
+    if (timeoutMinutes > 0) autoSleepMinutes = timeoutMinutes;
+    lastUserActivityMs = performance.now();
+    const chk = sidePanel.querySelector("#pwr-autosleep") as HTMLInputElement | null;
+    const sel = sidePanel.querySelector("#pwr-autosleep-min") as HTMLSelectElement | null;
+    if (chk) chk.checked = enabled;
+    if (sel) {
+      sel.value = String(autoSleepMinutes);
+      sel.disabled = !enabled;
+    }
+  },
   onPowerOff() {
-    screenOn = false;
-    presenter.setBrightness(0, false);
+    enterSleep("Power Off");
+  },
+});
+
+function noteUserActivity(): void {
+  lastUserActivityMs = performance.now();
+}
+
+function updatePowerStateBadge(): void {
+  const pill = sidePanel.querySelector("#pwr-state-pill") as HTMLElement | null;
+  if (pill) {
+    pill.textContent = rebooting ? "Rebooting" : screenOn ? "Awake" : "Sleeping";
+    pill.className = `badge ${rebooting ? "warn" : screenOn ? "ok" : ""}`;
+  }
+}
+
+function enterSleep(reason: string): void {
+  if (!screenOn || rebooting) return;
+  screenOn = false;
+  sleepingSuspendedGuest = false;
+  if (router.hasActiveWorker() && !suspended) {
+    router.sendCmd({ type: "suspend" });
+    sleepingSuspendedGuest = true;
+  }
+  presenter.setPerfHud({ visible: false });
+  presenter.setBrightness(0, false);
+  dimLayer.classList.add("sleeping");
+  dimLayer.innerHTML = `<span class="sleep-hint">Sleeping (${escapeHtml(reason)}) · Press green Power Key to wake</span>`;
+  statusBadge.textContent = "sleep";
+  statusBadge.className = "badge";
+  updatePowerStateBadge();
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: `D1001 entered sleep (${reason}) — press the green Power Key on the bezel to wake.`,
+  });
+  scheduleDevtoolsRender();
+}
+
+function wakeScreen(): void {
+  if (screenOn || rebooting) return;
+  screenOn = true;
+  noteUserActivity();
+  dimLayer.classList.remove("sleeping");
+  dimLayer.innerHTML = "";
+  presenter.setBrightness(brightness, true);
+  if (sleepingSuspendedGuest && router.hasActiveWorker() && !suspended) {
+    router.sendCmd({ type: "resume" });
+    sleepingSuspendedGuest = false;
+    statusBadge.textContent = "running";
+    statusBadge.className = "badge ok";
+    presenter.setPerfHud({ visible: perfOverlayEnabled && (!sysui.isActive() || !sysui.isShowingUi()), themeMode: sysuiThemeMode });
+  } else if (suspended) {
+    statusBadge.textContent = "suspended";
+    statusBadge.className = "badge warn";
+  } else if (sysui.isActive()) {
+    statusBadge.textContent = "hall";
+    statusBadge.className = "badge";
+  }
+  updatePowerStateBadge();
+}
+
+function rebootD1001(): void {
+  if (rebooting) return;
+  rebooting = true;
+  screenOn = false;
+  sleepingSuspendedGuest = false;
+  updatePowerStateBadge();
+  dimLayer.classList.remove("sleeping");
+  dimLayer.classList.add("rebooting");
+  dimLayer.innerHTML = `<span class="sleep-hint">Rebooting Seeed reTerminal D1001…</span>`;
+  presenter.setPerfHud({ visible: false });
+  presenter.setBrightness(0, false);
+  statusBadge.textContent = "rebooting";
+  statusBadge.className = "badge warn";
+
+  // Terminate active/suspended Guest and reset Hall cleanly
+  returnHome();
+
+  window.setTimeout(() => {
+    rebooting = false;
+    screenOn = true;
+    noteUserActivity();
+    dimLayer.classList.remove("rebooting");
+    dimLayer.innerHTML = "";
+    presenter.setBrightness(brightness, true);
+    if (sysui.isActive()) {
+      sysui.setStatusState({
+        batteryPercent,
+        charging: batteryCharging,
+        brightnessPercent: brightness,
+        volumePercent,
+        wifiConnected: wifiEnabled,
+      });
+      sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
+      sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
+      sysui.enterHall();
+      statusBadge.textContent = "hall";
+      statusBadge.className = "badge";
+    }
+    updatePowerStateBadge();
     logs.push({
       sequence: logs.length + 1,
       timestampUs: 0,
       level: 2,
       source: "host",
       appId: "",
-      message: "D1001 Power Off requested — click the green Power button on the bezel to wake.",
+      message: "D1001 rebooted via 1s Power Key long press.",
     });
     scheduleDevtoolsRender();
-  },
-});
+  }, 320);
+}
 
 function buildSysUiCatalogApps(): SysUiCatalogApp[] {
   return catalogItems.map((item) => {
@@ -542,8 +667,10 @@ async function syncBoardSysUi(startInHall: boolean): Promise<void> {
         charging: batteryCharging,
         brightnessPercent: brightness,
         volumePercent,
-        wifiConnected: true,
+        wifiConnected: wifiEnabled,
       });
+      sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
+      sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
       sysui.setLocale(localeSelect.value);
       sysui.setPerfOverlay(perfOverlayEnabled);
       sysui.setRunningApp(runningCatalogIndex);
@@ -612,6 +739,8 @@ function bindScreenPointerEvents(viewport: HTMLElement): void {
   const activePointers = new Set<number>();
 
   const dispatchPointer = (phase: number, id: number, x: number, y: number, pressure: number) => {
+    if (!screenOn || rebooting) return;
+    noteUserActivity();
     if (sysui.isActive()) {
       const consumed = sysui.handleTouch(phase, id, x, y);
       if (consumed) return;
@@ -677,6 +806,7 @@ async function renderBoardShell(): Promise<void> {
         for (const hs of skin.hotspots) {
           const btn = document.createElement("button");
           btn.className = "hotspot-btn";
+          btn.dataset.hotspot = hs.id;
           btn.title = hs.label;
           btn.style.left = `${(hs.rect[0] / skin.imageWidth) * 100}%`;
           btn.style.top = `${(hs.rect[1] / skin.imageHeight) * 100}%`;
@@ -684,18 +814,44 @@ async function renderBoardShell(): Promise<void> {
           btn.style.height = `${(hs.rect[3] / skin.imageHeight) * 100}%`;
           let downAt = 0;
           let longTimer = 0;
-          btn.onpointerdown = () => {
+          let longPressFired = false;
+          const longMs = hs.longPressMs ?? 1000;
+          const cancelPress = () => {
+            clearTimeout(longTimer);
+            longTimer = 0;
+            btn.classList.remove("pressing");
+          };
+          btn.onpointerdown = (ev) => {
+            ev.preventDefault();
+            btn.setPointerCapture(ev.pointerId);
             downAt = performance.now();
+            longPressFired = false;
+            btn.classList.add("pressing");
+            clearTimeout(longTimer);
             longTimer = window.setTimeout(() => {
-              if (currentPkg) void router.launchApp(currentPkg);
-            }, hs.longPressMs ?? 1000);
+              longPressFired = true;
+              btn.classList.remove("pressing");
+              if (currentBoard.id === "reterminal-d1001" && sysui.isActive()) {
+                rebootD1001();
+              } else if (currentPkg) {
+                void router.launchApp(currentPkg);
+              }
+            }, longMs);
           };
           btn.onpointerup = () => {
-            clearTimeout(longTimer);
-            if (performance.now() - downAt < (hs.longPressMs ?? 1000)) {
-              screenOn = !screenOn;
-              presenter.setBrightness(brightness, screenOn);
+            cancelPress();
+            if (!longPressFired && downAt > 0 && performance.now() - downAt < longMs) {
+              if (screenOn) {
+                enterSleep("Power Key");
+              } else {
+                wakeScreen();
+              }
             }
+            downAt = 0;
+          };
+          btn.onpointercancel = () => {
+            cancelPress();
+            downAt = 0;
           };
           deviceShell.appendChild(btn);
         }
@@ -933,9 +1089,28 @@ function renderPeripheralsPanel(): void {
     ${
       p.power
         ? `<div class="card">
-      <h4>Power & Battery <span>Active</span></h4>
-      <div class="row"><span>Battery</span><input id="pwr-pct" type="range" min="0" max="100" value="85" /><span id="pwr-val">85%</span></div>
-      <div class="row"><label><input id="pwr-usb" type="checkbox" checked /> USB Charging</label></div>
+      <h4>Power &amp; Connectivity <span id="pwr-state-pill" class="badge ${screenOn ? "ok" : ""}">${screenOn ? "Awake" : "Sleeping"}</span></h4>
+      <div class="row"><span>Battery</span><input id="pwr-pct" type="range" min="0" max="100" value="${batteryPercent}" /><span id="pwr-val">${batteryPercent}%</span></div>
+      <div class="row">
+        <label><input id="pwr-usb" type="checkbox" ${batteryCharging ? "checked" : ""} /> USB Charging</label>
+        ${currentBoard.id === "reterminal-d1001" ? `<label><input id="pwr-wifi" type="checkbox" ${wifiEnabled ? "checked" : ""} /> Wi-Fi</label>` : ""}
+      </div>
+      ${
+        currentBoard.id === "reterminal-d1001"
+          ? `<div class="row">
+        <label><input id="pwr-autosleep" type="checkbox" ${autoSleepEnabled ? "checked" : ""} /> Auto-Sleep</label>
+        <select id="pwr-autosleep-min" ${autoSleepEnabled ? "" : "disabled"} style="font-size:11px;padding:2px 6px;">
+          ${[1, 2, 5, 10, 15, 30]
+            .map((m) => `<option value="${m}" ${m === autoSleepMinutes ? "selected" : ""}>${m} min</option>`)
+            .join("")}
+        </select>
+      </div>
+      <div class="row" style="margin-bottom:0;gap:6px;">
+        <button id="btn-pwr-sleep" class="btn-sm" style="flex:1;" type="button" title="Short-press green Power Key">Sleep / Wake</button>
+        <button id="btn-pwr-reboot" class="btn-sm" style="flex:1;" type="button" title="Long-press green Power Key (1s)">Reboot (1s)</button>
+      </div>`
+          : ""
+      }
     </div>`
         : ""
     }
@@ -1460,6 +1635,48 @@ function renderPeripheralsPanel(): void {
     pwrUsb.onchange = emitPower;
   }
 
+  const pwrWifi = sidePanel.querySelector("#pwr-wifi") as HTMLInputElement | null;
+  if (pwrWifi) {
+    pwrWifi.checked = wifiEnabled;
+    pwrWifi.onchange = () => {
+      wifiEnabled = pwrWifi.checked;
+      sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
+      sysui.setStatusState({ wifiConnected: wifiEnabled });
+    };
+  }
+
+  const pwrAutoSleep = sidePanel.querySelector("#pwr-autosleep") as HTMLInputElement | null;
+  const pwrAutoSleepMin = sidePanel.querySelector("#pwr-autosleep-min") as HTMLSelectElement | null;
+  if (pwrAutoSleep && pwrAutoSleepMin) {
+    pwrAutoSleep.checked = autoSleepEnabled;
+    pwrAutoSleepMin.value = String(autoSleepMinutes);
+    pwrAutoSleepMin.disabled = !autoSleepEnabled;
+    const syncAutoSleep = () => {
+      autoSleepEnabled = pwrAutoSleep.checked;
+      autoSleepMinutes = Number(pwrAutoSleepMin.value) || 5;
+      pwrAutoSleepMin.disabled = !autoSleepEnabled;
+      noteUserActivity();
+      sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
+    };
+    pwrAutoSleep.onchange = syncAutoSleep;
+    pwrAutoSleepMin.onchange = syncAutoSleep;
+  }
+
+  const btnPwrSleep = sidePanel.querySelector("#btn-pwr-sleep") as HTMLButtonElement | null;
+  if (btnPwrSleep) {
+    btnPwrSleep.onclick = () => {
+      if (screenOn) {
+        enterSleep("Power Key");
+      } else {
+        wakeScreen();
+      }
+    };
+  }
+  const btnPwrReboot = sidePanel.querySelector("#btn-pwr-reboot") as HTMLButtonElement | null;
+  if (btnPwrReboot) {
+    btnPwrReboot.onclick = () => rebootD1001();
+  }
+
   const gpioLevels = new Map<number, 0 | 1>();
   sidePanel.querySelectorAll<HTMLButtonElement>("[data-gpio]").forEach((btn) => {
     const pin = Number(btn.dataset.gpio);
@@ -1861,6 +2078,8 @@ const keyMap: Record<string, number> = {
 };
 window.addEventListener("keydown", (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+  if (!screenOn || rebooting) return;
+  noteUserActivity();
   if (sysui.isActive() && sysui.isShowingUi() && (ev.key === "Escape" || ev.key === "Backspace")) {
     ev.preventDefault();
     sysui.back();
@@ -1951,6 +2170,20 @@ async function init(): Promise<void> {
   } catch {
     // Catalog optional during standalone dev
   }
+
+  // Auto-sleep idle watchdog for D1001
+  window.setInterval(() => {
+    if (
+      currentBoard.id === "reterminal-d1001" &&
+      screenOn &&
+      !rebooting &&
+      autoSleepEnabled &&
+      autoSleepMinutes > 0 &&
+      performance.now() - lastUserActivityMs >= autoSleepMinutes * 60_000
+    ) {
+      enterSleep("Auto-Sleep");
+    }
+  }, 1000);
 
   // Activate real LVGL 9.6 D1001 System UI (App Hall, Settings, Control Center) when on reTerminal D1001
   await ensureDefaultCjkFont();

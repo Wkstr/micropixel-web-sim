@@ -221,4 +221,70 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("Wi-Fi / Auto-Sleep sync, green Power Key short-press sleep/wake, and 1s long-press reboot", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.locator("#status-badge")).toHaveText("hall");
+    await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");
+
+    // 1. Toggle Wi-Fi and Auto-Sleep controls in Peripherals panel (synced to LVGL SysUI)
+    const wifiChk = page.locator("#pwr-wifi");
+    await expect(wifiChk).toBeChecked();
+    await wifiChk.uncheck();
+    await expect(wifiChk).not.toBeChecked();
+    await wifiChk.check();
+    await expect(wifiChk).toBeChecked();
+
+    await page.locator("#pwr-autosleep-min").selectOption("10");
+    await page.locator("#pwr-autosleep").uncheck();
+    await expect(page.locator("#pwr-autosleep-min")).toBeDisabled();
+    await page.locator("#pwr-autosleep").check();
+    await expect(page.locator("#pwr-autosleep-min")).toBeEnabled();
+
+    // 2. Short-press green Power Key hotspot on D1001 bezel -> Sleep (blocks touches) -> Wake
+    const powerBtn = page.locator('[data-hotspot="power_key"]');
+    await expect(powerBtn).toBeVisible();
+    const pBox = await powerBtn.boundingBox();
+    if (!pBox) throw new Error("Power hotspot boundingBox missing");
+
+    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+
+    await expect(page.locator("#status-badge")).toHaveText("sleep");
+    await expect(page.locator("#pwr-state-pill")).toHaveText("Sleeping");
+    await expect(page.locator(".dim-layer")).toHaveClass(/sleeping/);
+
+    // Tapping card 0 while sleeping must NOT launch an app
+    await tapLogical(page, 150, 310);
+    await page.waitForTimeout(200);
+    await expect(page.locator("#status-badge")).toHaveText("sleep");
+
+    // Short-press green Power Key again -> Wake cleanly to Hall
+    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+    await expect(page.locator("#status-badge")).toHaveText("hall");
+    await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");
+
+    // 3. Launch app, then hold green Power Key >= 1s -> Soft Reboot back to Hall
+    await tapLogical(page, 150, 310);
+    await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
+    await page.waitForTimeout(250);
+
+    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(1120);
+    await page.mouse.up();
+
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 10_000 });
+    await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");
+
+    expect(pageErrors).toEqual([]);
+  });
 });
