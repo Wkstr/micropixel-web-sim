@@ -78,6 +78,15 @@ def _add_isolation_headers(handler: BaseHTTPRequestHandler) -> None:
     handler.send_header("Cache-Control", "no-store")
 
 
+def find_micropixel_cli(mp_root: Path) -> Path:
+    """Locate the MicroPixel CLI script inside either a full repo (`tools/micropixel`) or standalone SDK archive (`micropixel`)."""
+    for rel in ("tools/micropixel", "micropixel"):
+        cand = mp_root / rel
+        if cand.is_file():
+            return cand.resolve()
+    raise RuntimeError(f"MicroPixel CLI not found under {mp_root} (expected tools/micropixel or micropixel)")
+
+
 def resolve_micropixel_root(explicit: Path | None = None) -> Path:
     candidates: list[Path] = []
     if explicit is not None:
@@ -85,12 +94,18 @@ def resolve_micropixel_root(explicit: Path | None = None) -> Path:
     env_root = os.environ.get("MICROPIXEL_ROOT", "").strip()
     if env_root:
         candidates.append(Path(env_root).expanduser())
-    candidates.append(WEB_SIM_ROOT.parent / "micropixel")
+    cache_base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "micropixel"
+    candidates.extend([
+        WEB_SIM_ROOT.parent / "micropixel",
+        BUILD_ROOT / "toolchain" / "micropixel-sdk",
+        cache_base / "sdk",
+    ])
     for cand in candidates:
-        if (cand / "tools" / "micropixel").is_file():
+        if (cand / "tools" / "micropixel").is_file() or (cand / "micropixel").is_file():
             return cand.resolve()
     raise RuntimeError(
-        "Cannot locate MicroPixel SDK repo (tools/micropixel). Set MICROPIXEL_ROOT or pass --micropixel-root."
+        "Cannot locate MicroPixel SDK. Run `python3 scripts/vibe.py setup` to auto-download it, "
+        "or set MICROPIXEL_ROOT / pass --micropixel-root."
     )
 
 
@@ -135,10 +150,11 @@ def init_guest_project(
 ) -> dict[str, Any]:
     """Scaffold a canonical MicroPixel C++23 Guest project using upstream `tools/micropixel init`."""
     resolved_mp = resolve_micropixel_root(mp_root)
+    cli_path = find_micropixel_cli(resolved_mp)
     target_dir = directory.expanduser().resolve()
     cmd = [
         sys.executable,
-        str(resolved_mp / "tools" / "micropixel"),
+        str(cli_path),
         "--json",
         "init",
         str(target_dir),
@@ -238,7 +254,7 @@ def build_project_to_mpxsim(
     }
     cmd = [
         sys.executable,
-        str(resolved_mp / "tools" / "micropixel"),
+        str(find_micropixel_cli(resolved_mp)),
         "build",
         str(proj),
         "--aot-target",

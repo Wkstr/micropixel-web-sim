@@ -7,3 +7,4 @@ __pycache__/
 *.log
 playwright-report/
 test-results/
+workspace-apps/

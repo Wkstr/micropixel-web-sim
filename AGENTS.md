@@ -1,0 +1,37 @@
+# MicroPixel Web Simulator — Agent Guide
+
+This repository provides a browser & headless simulator, an in-browser RISC-V AOT compiler (`wamrc-riscv32.wasm`), and a zero-config Vibe Coding toolchain for building **MicroPixel C++23 Guest WebAssembly apps** without requiring physical hardware during development.
+
+Read `skills/micropixel-vibe-coding/SKILL.md` for full SDK rules and the visual verification loop.
+
+## Default Vibe Coding Workflow (Zero-Setup CLI)
+
+When a user asks you to build a MicroPixel app using this repository:
+
+1. **Clarify the idea first (briefly)**:
+   - Ask what app/game they want to build and which board(s) they target (default: `reterminal-d1001`, 800×1280 portrait). Only ask about genuinely ambiguous requirements; decide sensible defaults for the rest.
+2. **Preserve existing changes & prepare environment automatically**:
+   - Check `git status --short` and never overwrite unrelated uncommitted work.
+   - Run `python3 scripts/vibe.py setup`. This automatically checks Node/pnpm, builds the Web Simulator if needed, and downloads + verifies the official MicroPixel Guest SDK and WASI-SDK 33 into `~/.cache/micropixel/` if not already installed. **No local `wamrc` or ESP-IDF is required.**
+3. **Read authoritative SDK references before coding**:
+   - Run `python3 scripts/vibe.py sdk overview`, `python3 scripts/vibe.py sdk boards`, and topic-specific references (`scene`, `ui`, `direct_surface`, `input`, `audio`, `sensors`, `storage`, `examples`), or inspect `<sdkRoot>/guest/sdk/` and `<sdkRoot>/guest/apps/` returned by `setup`.
+4. **Create the app cleanly**:
+   - Scaffold inside `workspace-apps/<app-name>` (gitignored by default, or on a new branch if the user wants it committed):
+     ```bash
+     python3 scripts/vibe.py init workspace-apps/<app-name> --app-id local.<app_name> --title "<Title>"
+     ```
+   - Design original UI, visual polish, and gameplay rather than copying demos verbatim.
+   - Obey MicroPixel Guest boundaries: restricted C++23 only (no ESP-IDF, LVGL, threads, exceptions, RTTI, or WASI syscalls), single-threaded event loop via `app.Run(...)`, non-blocking handlers (< 3000 ms Watchdog), and layout strictly inside `app.graphics().info()` safe insets (important for Mosaico 24 px rounded corners and Watcher 60 px circular bezel).
+   - For Chinese / CJK interfaces: verify font coverage (either rely on the simulator's built-in official Noto `zh-CN` pack via **Settings → Language**, or verify every displayed glyph renders without missing boxes in screenshots).
+5. **Build, hot-reload, visually inspect, and test interactions**:
+   - Run:
+     ```bash
+     python3 scripts/vibe.py preview workspace-apps/<app-name> --board reterminal-d1001 --out build/preview.png --open
+     ```
+   - **Always inspect `build/preview.png` directly** (using your image/file reader) to verify typography, layout spacing, contrast, and safe-area margins.
+   - Test real user flows with `python3 scripts/vibe.py interact --ops '[{"type":"tap","x":400,"y":640},{"type":"wait","ms":200}]' --out build/after-tap.png` and inspect `build/after-tap.png`.
+   - If targeting multiple boards, check layout on each board with `python3 scripts/vibe.py board <board-id> --out build/board-<board-id>.png`.
+   - Check `python3 scripts/vibe.py logs` for runtime errors, ABI warnings, or panics, and fix issues iteratively until clean.
+6. **Deliver & ask before flashing**:
+   - Report the built `.mpxsim` path, the live browser preview URL (`http://127.0.0.1:4178`), verified behaviors/screenshots, and any unverified physical hardware items (e.g., speaker loudness, physical IMU feel).
+   - Ask whether the user wants to flash to real hardware; never flash without confirmation. For RISC-V boards (D1001 / Claw4 / Tab5 / P4C5 / Mosaico), the user can click **Deploy / 部署到真机** right in the browser toolbar to compile AOT in-browser (`wamrc-riscv32.wasm`) and flash via Web Serial.

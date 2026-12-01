@@ -31,13 +31,16 @@ def find_wasi_compiler(tool: str = "clang++") -> Path:
         if candidate.is_file():
             return candidate
 
+    cache_base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "micropixel"
     candidates: list[Path] = [
         Path.home() / ".local" / "wasi-sdk" / "bin" / tool,
+        BUILD_TMP_DIR / "toolchain" / "wasi-sdk" / "bin" / tool,
+        cache_base / "wasi-sdk" / "bin" / tool,
     ]
-    opt_dir = Path.home() / ".local" / "opt"
-    if opt_dir.is_dir():
-        for entry in sorted(opt_dir.glob("wasi-sdk*"), reverse=True):
-            candidates.append(entry / "bin" / tool)
+    for root_opt in (Path.home() / ".local" / "opt", cache_base):
+        if root_opt.is_dir():
+            for entry in sorted(root_opt.glob("wasi-sdk*"), reverse=True):
+                candidates.append(entry / "bin" / tool)
     for sys_opt in (Path("/opt/wasi-sdk"), *sorted(Path("/opt").glob("wasi-sdk*"), reverse=True)):
         candidates.append(sys_opt / "bin" / tool)
 

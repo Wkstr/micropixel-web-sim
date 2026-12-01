@@ -10,6 +10,17 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 
 **Live Demo:** https://wkstr.github.io/micropixel-web-sim/
 
+## One-Sentence AI Vibe Coding Prompt (Zero Setup)
+
+No physical board, no local `wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity**:
+
+```text
+Clone the full repository: https://github.com/Wkstr/micropixel-web-sim . Based on this project, first ask me what MicroPixel app or game I want to build and which target board to design for (default: reTerminal D1001).
+Read AGENTS.md and skills/micropixel-vibe-coding/SKILL.md first, then run `python3 scripts/vibe.py setup` to automatically prepare the MicroPixel Guest SDK, WASI-SDK, and simulator build (no local wamrc needed).
+Preserve existing changes and create the new app under `workspace-apps/`. Design original UI and interactions using the MicroPixel C++23 SDK rather than copying demos; respect display safe insets and verify CJK font coverage for Chinese UI. Ask only when key requirements are ambiguous, and complete the rest autonomously.
+Use `python3 scripts/vibe.py preview` (plus `interact` and `board`) to hot-reload, inspect screenshots visually, and fix layout or logic issues. Deliver the working `.mpxsim` and local preview URL, report test results and unverified hardware items, and ask before flashing—never flash without confirmation (RISC-V boards can be flashed with one click via the browser toolbar's Deploy button).
+```
+
 ## Highlights
 
 - **Native Guest Wasm execution**: Runs MicroPixel `.wasm` / `.mpxsim` apps inside an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path, with `coi-serviceworker.js` and automatic WebAssembly JSPI fallback) with a 3000 ms Watchdog kill switch.
