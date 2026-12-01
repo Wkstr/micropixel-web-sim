@@ -17,6 +17,7 @@
     "build:core": "python3 core/build_core.py --verify",
     "build:sysui": "python3 sysui/build_sysui.py --verify",
     "build:apps": "python3 core/build_builtin_apps.py",
+    "build:wamrc": "python3 wamrc-wasm/build_wamrc_wasm.py",
     "sync:upstream": "python3 scripts/sync_upstream.py",
     "sync:conformance": "python3 core/build_builtin_apps.py --conformance"
   },

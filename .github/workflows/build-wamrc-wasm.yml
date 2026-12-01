@@ -1,0 +1,68 @@
+name: Build wamrc-riscv32.wasm
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag to publish wamrc-riscv32.wasm & .mjs (e.g. wamrc-riscv32-v2.4.3)"
+        required: false
+        default: ""
+      wamr_ref:
+        description: "WAMR git ref (default: WAMR-2.4.3)"
+        required: false
+        default: "WAMR-2.4.3"
+      llvm_ref:
+        description: "LLVM git tag (default: llvmorg-18.1.8)"
+        required: false
+        default: "llvmorg-18.1.8"
+
+permissions:
+  contents: write
+
+jobs:
+  build-wamrc-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout micropixel-web-sim
+        uses: actions/checkout@v4
+
+      - name: Checkout WAMR & LLVM 18
+        run: |
+          mkdir -p /tmp/wamr-src
+          git clone --depth 1 --branch "${{ inputs.wamr_ref }}" https://github.com/bytecodealliance/wasm-micro-runtime.git /tmp/wamr-src/wamr
+          git clone --depth 1 --branch "${{ inputs.llvm_ref }}" https://github.com/llvm/llvm-project.git /tmp/wamr-src/wamr/core/deps/llvm
+
+      - name: Build wamrc-riscv32.wasm in Emscripten container
+        run: |
+          python3 wamrc-wasm/build_wamrc_wasm.py \
+            --docker \
+            --wamr-root /tmp/wamr-src/wamr \
+            --llvm-src /tmp/wamr-src/wamr/core/deps/llvm \
+            --wasm-opt \
+            -j "$(nproc)"
+          ls -lh artifacts/wamrc/
+
+      - name: Verify AOT output with Node.js
+        run: |
+          node wamrc-wasm/verify_wamrc_parity.mjs snake blocks
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wamrc-riscv32-wasm
+          path: artifacts/wamrc/
+
+      - name: Publish to GitHub Release (if release_tag specified)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1 || \
+            gh release create "${{ inputs.release_tag }}" \
+              --title "wamrc-riscv32.wasm (${{ inputs.wamr_ref }} + ${{ inputs.llvm_ref }})" \
+              --notes "Prebuilt Emscripten RISCV32 AOT compiler for MicroPixel Web Simulator (ESP32-P4 / ESP32-S31)."
+          gh release upload "${{ inputs.release_tag }}" \
+            artifacts/wamrc/wamrc-riscv32.wasm \
+            artifacts/wamrc/wamrc-riscv32.mjs \
+            artifacts/wamrc/manifest.json \
+            --clobber

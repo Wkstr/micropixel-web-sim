@@ -24,6 +24,7 @@ DEFAULT_MICROPIXEL_ROOT = Path(os.environ.get("MICROPIXEL_ROOT", str(REPO_ROOT.p
 ARTIFACTS_ROOT = REPO_ROOT / "artifacts"
 BUILD_TMP_DIR = REPO_ROOT / "build"
 HALL_COVER_SIZE = 200
+EXCLUDED_BUILTIN_APPS = frozenset({"font-benchmark", "polygon-benchmark"})
 
 
 def find_wasi_clangxx() -> Path:
@@ -314,7 +315,11 @@ def main(argv: list[str] | None = None) -> int:
     apps_out = ARTIFACTS_ROOT / "apps"
     covers_dir = apps_out / "covers"
     catalog: list[dict] = []
-    for app_dir in sorted(p for p in guest_apps_dir.iterdir() if p.is_dir() and (p / "app.json").is_file()):
+    for app_dir in sorted(
+        p
+        for p in guest_apps_dir.iterdir()
+        if p.is_dir() and (p / "app.json").is_file() and p.name not in EXCLUDED_BUILTIN_APPS
+    ):
         obj_dir = BUILD_TMP_DIR / "app-obj" / app_dir.name
         wasm = build_wasm_for_project(app_dir, obj_dir, mp_root=mp_root, force=args.force)
         dest = apps_out / f"{app_dir.name}.mpxsim"

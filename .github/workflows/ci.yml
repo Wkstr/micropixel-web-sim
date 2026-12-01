@@ -32,7 +32,7 @@ jobs:
       - name: Run unit tests (Vitest)
         run: pnpm run test
 
-      - name: Run headless built-in apps smoke tests (11 apps)
+      - name: Run headless built-in apps smoke tests (9 apps)
         run: pnpm run test:apps
 
       - name: Run Python bridge & packaging tests

@@ -7,6 +7,11 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.cache === "only-if-cached" && req.mode !== "same-origin") return;
+  // Never intercept cross-origin requests (e.g. CDN/Release wamrc-riscv32.wasm or cloud packager API);
+  // let the browser handle CORS / CORP headers from the remote host natively.
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
   event.respondWith(
     fetch(req)
       .then((response) => {

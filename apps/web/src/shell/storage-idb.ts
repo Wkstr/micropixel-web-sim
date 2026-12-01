@@ -2,14 +2,26 @@
 // IndexedDB persistence for:
 // 1) Guest private KV (runtime_nvs), isolated by boardId + appId
 // 2) User-installed .mpxsim / .wasm apps (virtual extension storage)
-// 3) Persisted system settings (locale, theme, brightness, volume, Wi-Fi, auto-sleep, perf HUD, hidden built-ins)
+// 3) Persisted system settings (outer hostUiLang, device locale, theme, brightness, volume, Wi-Fi, auto-sleep, perf HUD, hidden built-ins)
+// 4) Installed MPXBNDL language pack component bundles (virtual NOR system_store)
 
 const DB_NAME = "micropixel-sim-storage";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const KV_STORE_NAME = "kv_snapshots";
 const APPS_STORE_NAME = "installed_apps";
 const SETTINGS_STORE_NAME = "system_settings";
+const LANG_PACKS_STORE_NAME = "language_packs";
 const SETTINGS_GLOBAL_KEY = "global";
+
+export interface StoredLanguagePack {
+  locale: string;
+  appId: string;
+  version: string;
+  sha256: string;
+  sizeBytes: number;
+  installedAt: number;
+  bundleBytes: Uint8Array;
+}
 
 export interface StoredInstalledApp {
   id: string;
@@ -25,7 +37,9 @@ export interface StoredInstalledApp {
 }
 
 export interface PersistedSystemSettings {
+  hostUiLang: "en" | "zh-CN";
   locale: string;
+  packagerUrl: string;
   themeMode: number;
   brightness: number;
   volumePercent: number;
@@ -38,7 +52,9 @@ export interface PersistedSystemSettings {
 }
 
 export const DEFAULT_SYSTEM_SETTINGS: Readonly<PersistedSystemSettings> = {
+  hostUiLang: "en",
   locale: "en",
+  packagerUrl: "",
   themeMode: 0,
   brightness: 85,
   volumePercent: 80,
@@ -60,7 +76,12 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 
 export function normalizeSystemSettings(raw: Partial<PersistedSystemSettings> | null | undefined): PersistedSystemSettings {
   const src = raw ?? {};
+  const hostUiLang: "en" | "zh-CN" =
+    typeof src.hostUiLang === "string" && src.hostUiLang.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
   const locale = typeof src.locale === "string" && VALID_LOCALES.has(src.locale) ? src.locale : DEFAULT_SYSTEM_SETTINGS.locale;
+  const rawPackagerUrl = typeof src.packagerUrl === "string" ? src.packagerUrl.trim().replace(/\/+$/, "") : "";
+  const packagerUrl =
+    rawPackagerUrl.startsWith("http://") || rawPackagerUrl.startsWith("https://") ? rawPackagerUrl : "";
   const themeMode = clampInt(src.themeMode, 0, 2, DEFAULT_SYSTEM_SETTINGS.themeMode);
   const brightness = clampInt(src.brightness, 0, 100, DEFAULT_SYSTEM_SETTINGS.brightness);
   const volumePercent = clampInt(src.volumePercent, 0, 100, DEFAULT_SYSTEM_SETTINGS.volumePercent);
@@ -77,7 +98,9 @@ export function normalizeSystemSettings(raw: Partial<PersistedSystemSettings> | 
     : [];
 
   return {
+    hostUiLang,
     locale,
+    packagerUrl,
     themeMode,
     brightness,
     volumePercent,
@@ -110,6 +133,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(SETTINGS_STORE_NAME)) {
         db.createObjectStore(SETTINGS_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(LANG_PACKS_STORE_NAME)) {
+        db.createObjectStore(LANG_PACKS_STORE_NAME, { keyPath: "locale" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -285,6 +311,117 @@ export async function clearSystemSettings(): Promise<boolean> {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(SETTINGS_STORE_NAME, "readwrite");
       tx.objectStore(SETTINGS_STORE_NAME).delete(SETTINGS_GLOBAL_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadLanguagePack(locale: string): Promise<StoredLanguagePack | null> {
+  try {
+    const db = await openDb();
+    const rec = await new Promise<Record<string, unknown> | undefined>((resolve) => {
+      const tx = db.transaction(LANG_PACKS_STORE_NAME, "readonly");
+      const req = tx.objectStore(LANG_PACKS_STORE_NAME).get(locale);
+      req.onsuccess = () => resolve(req.result as Record<string, unknown> | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (!rec || typeof rec.locale !== "string") return null;
+    const bundleBytes = toUint8Array(rec.bundleBytes);
+    if (!bundleBytes) return null;
+    return {
+      locale: rec.locale,
+      appId: typeof rec.appId === "string" ? rec.appId : "",
+      version: typeof rec.version === "string" ? rec.version : "1.0.0",
+      sha256: typeof rec.sha256 === "string" ? rec.sha256 : "",
+      sizeBytes: typeof rec.sizeBytes === "number" ? rec.sizeBytes : bundleBytes.byteLength,
+      installedAt: typeof rec.installedAt === "number" ? rec.installedAt : 0,
+      bundleBytes,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function listLanguagePacks(): Promise<StoredLanguagePack[]> {
+  try {
+    const db = await openDb();
+    const rawList = await new Promise<unknown[]>((resolve) => {
+      const tx = db.transaction(LANG_PACKS_STORE_NAME, "readonly");
+      const req = tx.objectStore(LANG_PACKS_STORE_NAME).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+    const packs: StoredLanguagePack[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const bundleBytes = toUint8Array(rec.bundleBytes);
+      if (typeof rec.locale !== "string" || !bundleBytes) continue;
+      packs.push({
+        locale: rec.locale,
+        appId: typeof rec.appId === "string" ? rec.appId : "",
+        version: typeof rec.version === "string" ? rec.version : "1.0.0",
+        sha256: typeof rec.sha256 === "string" ? rec.sha256 : "",
+        sizeBytes: typeof rec.sizeBytes === "number" ? rec.sizeBytes : bundleBytes.byteLength,
+        installedAt: typeof rec.installedAt === "number" ? rec.installedAt : 0,
+        bundleBytes,
+      });
+    }
+    return packs;
+  } catch {
+    return [];
+  }
+}
+
+export async function saveLanguagePack(pack: StoredLanguagePack): Promise<boolean> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(LANG_PACKS_STORE_NAME, "readwrite");
+      tx.objectStore(LANG_PACKS_STORE_NAME).put({
+        ...pack,
+        bundleBytes: new Uint8Array(pack.bundleBytes),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Mirror firmware LanguagePacks::Cleanup(): retain only the active non-English pack in virtual NOR. */
+export async function cleanupOtherLanguagePacks(keepLocale: string): Promise<void> {
+  try {
+    const existing = await listLanguagePacks();
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(LANG_PACKS_STORE_NAME, "readwrite");
+      const store = tx.objectStore(LANG_PACKS_STORE_NAME);
+      for (const p of existing) {
+        if (p.locale !== keepLocale) {
+          store.delete(p.locale);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function clearLanguagePacks(): Promise<boolean> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(LANG_PACKS_STORE_NAME, "readwrite");
+      tx.objectStore(LANG_PACKS_STORE_NAME).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

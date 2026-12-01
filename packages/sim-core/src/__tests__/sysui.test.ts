@@ -193,14 +193,14 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     expect(extractMpxSimCover(noCoverBytes)).toBeNull();
   });
 
-  it("loads built-in lightweight CJK subset font and renders zh-CN/ja-JP/ko-KR + perf HUD metrics", () => {
-    const fontPath = path.resolve(THIS_DIR, "../../../../artifacts/fonts/sysui-cjk-subset.ttf");
-    expect(fs.existsSync(fontPath)).toBe(true);
-    const fontBytes = new Uint8Array(fs.readFileSync(fontPath));
-    expect(fontBytes.byteLength).toBeLessThan(300 * 1024);
+  it("loads official MPXBNDL Noto language packs transactionally and renders zh-CN/zh-TW/ja-JP/ko-KR + perf HUD metrics", async () => {
+    const { parseLanguagePackBundle } = await import("../control/language-pack-bundle.js");
+    const fontsDir = path.resolve(THIS_DIR, "../../../../artifacts/fonts");
+    const zhBundlePath = path.join(fontsDir, "micropixel.fonts.noto.zh-cn.bundle.bin");
+    expect(fs.existsSync(zhBundlePath)).toBe(true);
+    const zhParsed = parseLanguagePackBundle(new Uint8Array(fs.readFileSync(zhBundlePath)), "zh-CN");
 
     const sysui = SysUiWasmBridge.instantiate(new Uint8Array(fs.readFileSync(SYSUI_WASM_PATH)));
-    expect(sysui.installLanguageTtf(fontBytes)).toBe(true);
 
     let now = 32;
     const step = (ms = 32) => {
@@ -208,12 +208,14 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
       sysui.tick(now);
     };
 
-    // Switch to zh-CN and verify Settings header renders crisp CJK glyphs (distinct from en)
+    // Default English renders with built-in Latin fonts (no CJK pack installed)
     sysui.setLocale("en");
     step();
     const enFrame = new Uint8Array(sysui.copyFullRgba()!);
 
-    sysui.setLocale("zh-CN");
+    // Apply real official zh-CN Noto language pack via transactional Prepare+Commit
+    expect(sysui.applyLanguagePack("zh-CN", zhParsed.ttfBytes)).toBe(true);
+    expect(sysui.getLanguageState().locale).toBe("zh-CN");
     step();
     const zhFrame = new Uint8Array(sysui.copyFullRgba()!);
     let diffPixels = 0;
@@ -224,12 +226,22 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     }
     expect(diffPixels).toBeGreaterThan(200);
 
-    // Verify ja-JP and ko-KR render cleanly without crashing
-    for (const loc of ["zh-TW", "ja-JP", "ko-KR"] as const) {
-      sysui.setLocale(loc);
+    // Verify zh-TW, ja-JP, ko-KR official bundles apply cleanly and switching back to en clears fallback
+    for (const [loc, file] of [
+      ["zh-TW", "micropixel.fonts.noto.zh-tw.bundle.bin"],
+      ["ja-JP", "micropixel.fonts.noto.ja-jp.bundle.bin"],
+      ["ko-KR", "micropixel.fonts.noto.ko-kr.bundle.bin"],
+    ] as const) {
+      const parsed = parseLanguagePackBundle(new Uint8Array(fs.readFileSync(path.join(fontsDir, file))), loc);
+      expect(sysui.applyLanguagePack(loc, parsed.ttfBytes)).toBe(true);
+      expect(sysui.getLanguageState().locale).toBe(loc);
       step();
-      expect(sysui.copyFullRgba()?.byteLength).toBe(SYSUI_WIDTH * SYSUI_HEIGHT * 4);
+      expect(sysui.copyFullRgba()).not.toBeNull();
     }
+    expect(sysui.applyLanguagePack("en", null)).toBe(true);
+    expect(sysui.getLanguageState().locale).toBe("en");
+    step();
+    expect(sysui.copyFullRgba()?.byteLength).toBe(SYSUI_WIDTH * SYSUI_HEIGHT * 4);
 
     // Verify live perf metrics & performance overlay toggle
     expect(sysui.isPerfOverlayEnabled()).toBe(false);

@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "source": "https://micropixel.ai/api/v1/store/apps",
+  "packs": [
+    {
+      "locale": "en",
+      "appId": "builtin.latin",
+      "version": "1.0.0",
+      "sizeBytes": 0,
+      "sha256": "",
+      "builtin": true
+    },
+    {
+      "locale": "zh-CN",
+      "appId": "micropixel.fonts.noto.zh-cn",
+      "version": "1.0.0",
+      "releaseId": "1ad2e274-c041-43e3-aeba-6ca0ff6ab7ea",
+      "sizeBytes": 2031616,
+      "fontSizeBytes": 2029056,
+      "sha256": "3b0e5fdd4d99e6fb6a704621828ba12e266bafd379cb35a8b9168718487405ac",
+      "url": "./artifacts/fonts/micropixel.fonts.noto.zh-cn.bundle.bin",
+      "upstreamUrl": "https://micropixel.ai/api/v1/store/releases/1ad2e274-c041-43e3-aeba-6ca0ff6ab7ea/download",
+      "builtin": false
+    },
+    {
+      "locale": "zh-TW",
+      "appId": "micropixel.fonts.noto.zh-tw",
+      "version": "1.0.0",
+      "releaseId": "399ddb25-4b28-4255-bc76-19416bb39e4c",
+      "sizeBytes": 2359296,
+      "fontSizeBytes": 2323652,
+      "sha256": "8cdd569d1c7d93699ce6ea5f5a8492377faa64ecb24bf0837505480c43d439d8",
+      "url": "./artifacts/fonts/micropixel.fonts.noto.zh-tw.bundle.bin",
+      "upstreamUrl": "https://micropixel.ai/api/v1/store/releases/399ddb25-4b28-4255-bc76-19416bb39e4c/download",
+      "builtin": false
+    },
+    {
+      "locale": "ja-JP",
+      "appId": "micropixel.fonts.noto.ja-jp",
+      "version": "1.0.0",
+      "releaseId": "573c2f85-c950-42cd-90f2-eb9b2d79e776",
+      "sizeBytes": 1966080,
+      "fontSizeBytes": 1946604,
+      "sha256": "aab15780fc4cbf70185e0355632109239b65f7a2a4c4b7c4d324c949dd2c8f84",
+      "url": "./artifacts/fonts/micropixel.fonts.noto.ja-jp.bundle.bin",
+      "upstreamUrl": "https://micropixel.ai/api/v1/store/releases/573c2f85-c950-42cd-90f2-eb9b2d79e776/download",
+      "builtin": false
+    },
+    {
+      "locale": "ko-KR",
+      "appId": "micropixel.fonts.noto.ko-kr",
+      "version": "1.0.0",
+      "releaseId": "eb2ec161-c749-4d91-8712-a792f95c737e",
+      "sizeBytes": 1900544,
+      "fontSizeBytes": 1883980,
+      "sha256": "bac4d02ba7ad4556de7b06982bb384f6bf7a6354e19bc6fb1b66b97cfe593b78",
+      "url": "./artifacts/fonts/micropixel.fonts.noto.ko-kr.bundle.bin",
+      "upstreamUrl": "https://micropixel.ai/api/v1/store/releases/eb2ec161-c749-4d91-8712-a792f95c737e/download",
+      "builtin": false
+    }
+  ]
+}

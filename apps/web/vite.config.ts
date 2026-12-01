@@ -50,7 +50,25 @@ function micropixelArtifactsPlugin(): Plugin {
           const rel = url.slice("/artifacts/fonts/".length);
           const candidate = path.resolve(artifactsDir, "fonts", rel);
           if (candidate.startsWith(path.join(artifactsDir, "fonts"))) {
-            const ct = rel.endsWith(".ttf") ? "font/ttf" : "application/octet-stream";
+            const ct = rel.endsWith(".json")
+              ? "application/json"
+              : rel.endsWith(".ttf")
+                ? "font/ttf"
+                : "application/octet-stream";
+            if (sendFile(res, candidate, ct)) return;
+          }
+        }
+        if (url.startsWith("/artifacts/wamrc/")) {
+          const rel = url.slice("/artifacts/wamrc/".length);
+          const candidate = path.resolve(artifactsDir, "wamrc", rel);
+          if (candidate.startsWith(path.join(artifactsDir, "wamrc"))) {
+            const ct = rel.endsWith(".wasm")
+              ? "application/wasm"
+              : rel.endsWith(".mjs") || rel.endsWith(".js")
+                ? "application/javascript; charset=utf-8"
+                : rel.endsWith(".json")
+                  ? "application/json"
+                  : "application/octet-stream";
             if (sendFile(res, candidate, ct)) return;
           }
         }
@@ -75,6 +93,10 @@ function micropixelArtifactsPlugin(): Plugin {
       const fontsSrc = path.join(artifactsDir, "fonts");
       if (fs.existsSync(fontsSrc)) {
         fs.cpSync(fontsSrc, path.join(distArtifacts, "fonts"), { recursive: true });
+      }
+      const wamrcSrc = path.join(artifactsDir, "wamrc");
+      if (fs.existsSync(wamrcSrc) && process.env.VITE_OMIT_LOCAL_WAMRC !== "1") {
+        fs.cpSync(wamrcSrc, path.join(distArtifacts, "wamrc"), { recursive: true });
       }
     },
   };

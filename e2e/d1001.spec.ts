@@ -106,22 +106,31 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await expect(page.locator("#status-badge")).toHaveText("hall");
     await expect(page.locator("#btn-control")).toBeVisible();
 
-    // Wait briefly for real PNG/JPEG cover thumbnails & default CJK font to settle
+    // Wait briefly for real PNG/JPEG cover thumbnails to settle
     await page.waitForTimeout(500);
     const hallHashEn = await sampleMainCanvasHash(page);
     const nonBlackEn = Number(hallHashEn.split(":")[1]);
     expect(nonBlackEn).toBeGreaterThan(20_000);
 
-    // 2. Built-in CJK subset font renders zh-CN without any manual font upload
-    await page.locator("#locale-select").selectOption("zh-CN");
-    await page.waitForTimeout(350);
-    const hallHashZh = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
-    await page.locator("#locale-select").selectOption("en");
-    await page.waitForTimeout(350);
-    const hallHeaderEn = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
-    expect(hallHashZh).not.toBe(hallHeaderEn);
+    // 2. Built-in catalog excludes font-benchmark and polygon-benchmark (9 apps)
+    const appValues = await page.locator("#app-select option").evaluateAll((opts) =>
+      opts.map((o) => (o as HTMLOptionElement).value).filter(Boolean),
+    );
+    expect(appValues).toHaveLength(9);
+    expect(appValues).not.toContain("font-benchmark");
+    expect(appValues).not.toContain("polygon-benchmark");
 
-    // 3. Tap first Hall card (blocks: x=40..266, y=208..452 -> center 150, 310) to launch app
+    // 3. Top-bar language selector changes ONLY the outer simulator UI, NOT the internal device LVGL UI
+    const hallHeaderBefore = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+    await page.locator("#locale-select").selectOption("zh-CN");
+    await expect(page.locator("#btn-home")).toHaveText("主页");
+    await page.waitForTimeout(250);
+    const hallHeaderAfterOuterZh = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+    expect(hallHeaderAfterOuterZh).toBe(hallHeaderBefore);
+    await page.locator("#locale-select").selectOption("en");
+    await expect(page.locator("#btn-home")).toHaveText("Home");
+
+    // 4. Tap first Hall card (blocks: x=40..266, y=208..452 -> center 150, 310) to launch app
     await tapLogical(page, 150, 310);
     await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
     await page.waitForTimeout(600);
@@ -431,6 +440,166 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await page.locator('#devtools .tab[data-tab="serial"]').click();
     await expect(page.locator("#devtools-body")).toContainText("USB");
 
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Real-device Language Pack flow: Settings > Language downloads official MPXBNDL Noto pack independently of outer UI", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const fetchedBundles: string[] = [];
+    page.on("response", (resp) => {
+      if (resp.url().includes("micropixel.fonts.noto.") && resp.status() === 200) {
+        fetchedBundles.push(resp.url());
+      }
+    });
+
+    await page.goto("/");
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
+    await page.waitForTimeout(350);
+
+    // 1. Default English boots WITHOUT preloading any CJK language pack
+    expect(fetchedBundles).toEqual([]);
+    const hallHeaderEn = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+
+    // 2. Open Settings (668, 106) -> Language (400, 440) -> Chinese (Simplified) (400, 320)
+    await tapLogical(page, 668, 106);
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 440);
+    await page.waitForTimeout(300);
+    await tapLogical(page, 400, 320);
+    // Wait for preflight + LVGL confirmation sheet slide-in animation
+    await page.waitForTimeout(600);
+
+    // 3. Tap Confirm (400, 1110) -> downloads real micropixel.fonts.noto.zh-cn.bundle.bin and switches internal UI
+    await tapLogical(page, 400, 1110);
+    await expect.poll(() => fetchedBundles.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+    expect(fetchedBundles[0]).toContain("micropixel.fonts.noto.zh-cn.bundle.bin");
+
+    // Wait for MPXBNDL verify + IndexedDB persist + LVGL re-render, then return to Hall via Home
+    await page.waitForTimeout(800);
+    // Outer Web UI language remains English (completely decoupled from internal device locale!)
+    await expect(page.locator("#locale-select")).toHaveValue("en");
+    await expect(page.locator("#btn-home")).toHaveText("Home");
+
+    await page.locator("#btn-home").click();
+    await page.waitForTimeout(350);
+    const hallHeaderZh = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+    expect(hallHeaderZh).not.toBe(hallHeaderEn);
+
+    // 4. Reload browser -> restores zh-CN + Noto pack directly from IndexedDB WITHOUT re-downloading!
+    fetchedBundles.length = 0;
+    await page.reload();
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
+    await page.waitForTimeout(450);
+    expect(fetchedBundles).toEqual([]);
+    const hallHeaderAfterReload = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+    expect(hallHeaderAfterReload).toBe(hallHeaderZh);
+    await expect(page.locator("#locale-select")).toHaveValue("en");
+
+    // 5. Reset Settings clears installed language pack and restores English Hall
+    await page.locator("#btn-reset-settings").click();
+    await page.waitForTimeout(400);
+    const hallHeaderAfterReset = await sampleMainCanvasHash(page, { x: 0, y: 50, w: 800, h: 160 });
+    expect(hallHeaderAfterReset).toBe(hallHeaderEn);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Deploy to Device modal: connects to cloud packager API and exports verified MPXBNDL .bundle.bin", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // Build a minimal valid MPXBNDL app bundle in Node to serve from a mocked cloud packager URL
+    const fnv1a = (bytes: Uint8Array): number => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < bytes.length; i++) {
+        h ^= bytes[i];
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h >>> 0;
+    };
+    const bundle = new Uint8Array(65536);
+    const dv = new DataView(bundle.buffer);
+    const appIdBytes = new TextEncoder().encode("micropixel.blocks");
+    const aot = new Uint8Array([0x00, 0x61, 0x6f, 0x74, 0x01, 0x02, 0x03, 0x04]);
+    const meta = new TextEncoder().encode(
+      JSON.stringify({
+        schema_version: 1,
+        package_type: "app",
+        display_name: { default: "en", values: { en: "Juicy Blocks" } },
+        core_abi: 131072,
+        version: "0.1.2",
+      }),
+    );
+    bundle.set([0x4d, 0x50, 0x58, 0x42, 0x4e, 0x44, 0x4c, 0x00], 0);
+    dv.setUint32(8, 1, true);
+    dv.setUint32(12, 128, true);
+    dv.setUint32(16, bundle.byteLength, true);
+    dv.setUint32(20, 128, true);
+    bundle.set(appIdBytes, 24);
+    dv.setUint32(88, appIdBytes.byteLength, true);
+    dv.setUint32(92, 2, true);
+    dv.setUint32(96, 1, true);
+    dv.setUint32(104, fnv1a(bundle.subarray(0, 128)), true);
+    bundle.set(aot, 256);
+    dv.setUint32(128, 1, true);
+    dv.setUint32(128 + 8, 256, true);
+    dv.setUint32(128 + 12, aot.byteLength, true);
+    dv.setUint32(128 + 16, fnv1a(aot), true);
+    dv.setUint32(128 + 20, 1, true);
+    dv.setUint32(128 + 36, 1, true);
+    dv.setUint32(128 + 40, 1, true);
+    bundle.set(meta, 320);
+    dv.setUint32(176, 3, true);
+    dv.setUint32(176 + 8, 320, true);
+    dv.setUint32(176 + 12, meta.byteLength, true);
+    dv.setUint32(176 + 16, fnv1a(meta), true);
+    dv.setUint32(176 + 20, 7, true);
+
+    await page.route("https://packager.test/api/v1/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ok: true, targets: ["riscv32-ilp32f", "xtensa"] }),
+      });
+    });
+    await page.route("https://packager.test/api/v1/package*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+          "Content-Type": "application/vnd.micropixel.app",
+          "X-MicroPixel-App-Id": "micropixel.blocks",
+          "X-MicroPixel-Target": "riscv32-ilp32f",
+        },
+        body: Buffer.from(bundle),
+      });
+    });
+
+    await page.goto("/?packagerUrl=https://packager.test");
+    await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 15_000 });
+
+    await page.locator("#btn-deploy").click();
+    await expect(page.locator("#deploy-modal")).toBeVisible();
+    await expect(page.locator("#deploy-modal-body")).toContainText("riscv32-ilp32f, xtensa");
+
+    await page.locator("#btn-deploy-export").click();
+    await expect(page.locator("#deploy-modal-body .deploy-status.ok")).toContainText(
+      "micropixel.blocks-0.1.2-riscv32-ilp32f.bundle.bin",
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#deploy-modal")).toBeHidden();
     expect(pageErrors).toEqual([]);
   });
 });

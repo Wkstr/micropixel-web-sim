@@ -36,16 +36,27 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build web simulator
+        env:
+          VITE_PACKAGER_URL: ${{ vars.PACKAGER_URL }}
+          VITE_WAMRC_URL: ${{ vars.WAMRC_URL }}
+          VITE_OMIT_LOCAL_WAMRC: ${{ vars.OMIT_LOCAL_WAMRC }}
         run: pnpm run build:web
 
       - name: Verify static bundle
+        env:
+          OMIT_LOCAL_WAMRC: ${{ vars.OMIT_LOCAL_WAMRC }}
         run: |
           test -f apps/web/dist/index.html
           test -f apps/web/dist/coi-serviceworker.js
           test -f apps/web/dist/artifacts/micropixel-core.wasm
           test -f apps/web/dist/artifacts/micropixel-sysui.wasm
-          test -f apps/web/dist/artifacts/fonts/sysui-cjk-subset.ttf
+          test -f apps/web/dist/artifacts/fonts/language-packs.json
+          test -f apps/web/dist/artifacts/fonts/micropixel.fonts.noto.zh-cn.bundle.bin
           test -f apps/web/dist/artifacts/apps/catalog.json
+          if [ "$OMIT_LOCAL_WAMRC" != "1" ]; then
+            test -f apps/web/dist/artifacts/wamrc/wamrc-riscv32.wasm
+            test -f apps/web/dist/artifacts/wamrc/wamrc-riscv32.mjs
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

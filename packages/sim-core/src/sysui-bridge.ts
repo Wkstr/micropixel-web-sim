@@ -21,6 +21,21 @@ export const SysUiHostEventType = {
   SET_AUTO_SLEEP: 13,
   UNINSTALL_APP: 14,
   FORMAT_EXTERNAL_STORAGE: 15,
+  LANGUAGE_SELECT: 16,
+  LANGUAGE_CONFIRM: 17,
+  LANGUAGE_CANCEL: 18,
+} as const;
+
+export const SysUiLanguageDownloadState = {
+  IDLE: 0,
+  DOWNLOADING: 1,
+  FAILED: 2,
+  APPLYING: 3,
+  APP_RUNNING: 4,
+  NO_SPACE: 5,
+  CHECKING: 6,
+  CONFIRM: 7,
+  CURRENT: 8,
 } as const;
 
 export const SysUiActivePage = {
@@ -87,6 +102,17 @@ interface SysUiExports {
   mp_sysui_set_locale(localeIdx: number): void;
   mp_sysui_set_theme(mode: number): void;
   mp_sysui_install_language_ttf(ptr: number, len: number): number;
+  mp_sysui_set_language_pack_state?(
+    sheetOpen: number,
+    state: number,
+    selectedIdx: number,
+    downloadBytes: number,
+    requiredBytes: number,
+    freeBytes: number,
+    progress: number,
+  ): void;
+  mp_sysui_apply_language_pack?(localeIdx: number, ptr: number, len: number): number;
+  mp_sysui_get_language_state?(): number;
   mp_sysui_set_perf_metrics?(fps: number, frameUs: number, linearMemKib: number, frameCount: number): void;
   mp_sysui_set_perf_overlay?(enabled: number): void;
   mp_sysui_is_perf_overlay_enabled?(): number;
@@ -236,6 +262,58 @@ export class SysUiWasmBridge {
     } finally {
       this.ex.mp_sysui_free(ptr);
     }
+  }
+
+  setLanguagePackState(opts: {
+    sheetOpen: boolean;
+    state: number;
+    selectedLocale: string;
+    downloadBytes: number;
+    requiredBytes: number;
+    freeBytes: number;
+    progress: number;
+  }): void {
+    const idx = SYSUI_LOCALES.indexOf(opts.selectedLocale as (typeof SYSUI_LOCALES)[number]);
+    this.ex.mp_sysui_set_language_pack_state?.(
+      opts.sheetOpen ? 1 : 0,
+      opts.state >>> 0,
+      (idx >= 0 ? idx : 0) >>> 0,
+      Math.max(0, Math.round(opts.downloadBytes)) >>> 0,
+      Math.max(0, Math.round(opts.requiredBytes)) >>> 0,
+      Math.max(0, Math.round(opts.freeBytes)) >>> 0,
+      Math.max(0, Math.min(100, Math.round(opts.progress))) >>> 0,
+    );
+  }
+
+  applyLanguagePack(localeTag: string, ttfBytes: Uint8Array | null): boolean {
+    const idx = SYSUI_LOCALES.indexOf(localeTag as (typeof SYSUI_LOCALES)[number]);
+    const localeIdx = idx >= 0 ? idx : 0;
+    if (!this.ex.mp_sysui_apply_language_pack) {
+      const ok = this.installLanguageTtf(localeIdx === 0 ? null : ttfBytes);
+      if (ok) this.setLocale(localeTag);
+      return ok;
+    }
+    if (localeIdx === 0 || !ttfBytes || ttfBytes.byteLength === 0) {
+      return this.ex.mp_sysui_apply_language_pack(localeIdx, 0, 0) === 1;
+    }
+    const ptr = this.ex.mp_sysui_alloc(ttfBytes.byteLength);
+    try {
+      this.memU8().set(ttfBytes, ptr);
+      return this.ex.mp_sysui_apply_language_pack(localeIdx, ptr, ttfBytes.byteLength) === 1;
+    } finally {
+      this.ex.mp_sysui_free(ptr);
+    }
+  }
+
+  getLanguageState(): { locale: string; state: number; languageView: boolean; languageSheet: boolean } {
+    const raw = this.ex.mp_sysui_get_language_state?.() ?? 0;
+    const localeIdx = raw & 0xff;
+    return {
+      locale: SYSUI_LOCALES[localeIdx] ?? "en",
+      state: (raw >>> 8) & 0xff,
+      languageView: ((raw >>> 16) & 1) === 1,
+      languageSheet: ((raw >>> 17) & 1) === 1,
+    };
   }
 
   setPerfMetrics(opts: { fps: number; frameUs: number; linearMemKib: number; frameCount: number }): void {

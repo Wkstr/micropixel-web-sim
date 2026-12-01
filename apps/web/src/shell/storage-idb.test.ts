@@ -10,7 +10,9 @@ describe("System Settings Normalization", () => {
 
   it("clamps numeric ranges, validates locales/timeouts, and deduplicates hidden built-ins", () => {
     const normalized = normalizeSystemSettings({
+      hostUiLang: "zh-CN",
       locale: "zh-CN",
+      packagerUrl: "https://pack.example.com/",
       themeMode: 99,
       brightness: -20,
       volumePercent: 145.6,
@@ -23,7 +25,9 @@ describe("System Settings Normalization", () => {
     });
 
     expect(normalized).toEqual({
+      hostUiLang: "zh-CN",
       locale: "zh-CN",
+      packagerUrl: "https://pack.example.com",
       themeMode: 2,
       brightness: 0,
       volumePercent: 100,

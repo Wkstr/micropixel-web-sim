@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Node.js Headless Built-in App Runner — executes all 11 guest/apps/* .mpxsim packages
+// Node.js Headless Built-in App Runner — executes all 9 built-in guest/apps/* .mpxsim packages
 // with deterministic scenarios and verifies rendering, zero crashes, and frame SHA-256 stability.
 
 import fs from "node:fs";
@@ -25,9 +25,8 @@ interface GoldenBaselineFile {
 }
 
 function scenarioForApp(appName: string): ScenarioSpec {
-  // reTerminal D1001 (800x1280 + LSM6DS3TR-C 6-axis IMU) runs 10/11 built-in apps natively;
-  // font-benchmark has a fixed layout table that targets metalio-claw4 (720x720).
-  const board = appName === "font-benchmark" ? "metalio-claw4" : DEFAULT_BOARD_ID;
+  // reTerminal D1001 (800x1280 + LSM6DS3TR-C 6-axis IMU) runs all 9 built-in apps natively.
+  const board = DEFAULT_BOARD_ID;
 
   const ops: ScenarioSpec["operations"] = [
     { type: "wait", delayMs: 250 },
@@ -40,7 +39,7 @@ function scenarioForApp(appName: string): ScenarioSpec {
       { type: "wait", delayMs: 250 },
       { type: "screenshot", id: "tilted" },
     );
-  } else if (appName !== "font-benchmark" && appName !== "polygon-benchmark") {
+  } else {
     // Send confirm + directional input + screen tap to exercise interactive loops
     ops.push(
       { type: "key", code: "confirm", phase: "down", delayMs: 50 },
@@ -60,9 +59,9 @@ function scenarioForApp(appName: string): ScenarioSpec {
     name: appName,
     board,
     locale: appName === "chinese-demo" ? "zh-CN" : "en",
-    launchArguments: appName === "polygon-benchmark" ? ["--phase=room", "--frames=6", "--upscale=2"] : [],
+    launchArguments: [],
     deterministicSeed: 0x20260417,
-    maxSteps: appName === "polygon-benchmark" ? 40 : 1200,
+    maxSteps: 1200,
     expectMinFrames: 1,
     operations: ops,
   };

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Stateless cloud packager container for MicroPixel Web Simulator.
+# Converts .mpxsim / .wasm uploads into hardware-ready MPXBNDL (.bundle.bin)
+# for ESP32-P4 (riscv32-ilp32f) and optionally ESP32-S3 (xtensa).
+#
+# Build (downloads official WAMR 2.4.3 wamrc for Linux x86_64):
+#   docker build -f server/Dockerfile.packager -t micropixel-packager .
+#
+# Optional: pass XTENSA_WAMRC_URL to also enable ESP32-S3 (xtensa) compilation.
+# Run:
+#   docker run -p 8080:8080 micropixel-packager
+
+FROM python:3.12-slim
+
+ARG WAMR_VERSION=2.4.3
+ARG WAMRC_URL=https://github.com/bytecodealliance/wasm-micro-runtime/releases/download/WAMR-${WAMR_VERSION}/wamrc-${WAMR_VERSION}-x86_64-ubuntu-22.04.tar.gz
+ARG XTENSA_WAMRC_URL=""
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+    curl -fsSL "${WAMRC_URL}" | tar -xz -C /usr/local/bin && \
+    chmod +x /usr/local/bin/wamrc && \
+    if [ -n "${XTENSA_WAMRC_URL}" ]; then \
+      curl -fsSL "${XTENSA_WAMRC_URL}" -o /tmp/wamrc-xtensa.tar.gz && \
+      tar -xzf /tmp/wamrc-xtensa.tar.gz -C /tmp && \
+      find /tmp -maxdepth 3 -name "wamrc*" -type f -executable -exec cp {} /usr/local/bin/wamrc-xtensa \; && \
+      chmod +x /usr/local/bin/wamrc-xtensa && \
+      rm -rf /tmp/wamrc-xtensa*; \
+    fi && \
+    apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY server/bundle_packager.py /app/bundle_packager.py
+
+ENV PORT=8080
+ENV HOST=0.0.0.0
+ENV WAMRC=/usr/local/bin/wamrc
+ENV PACKAGER_CORS_ORIGIN=*
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3)"
+
+CMD ["python3", "/app/bundle_packager.py"]

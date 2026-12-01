@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "target": "riscv32-ilp32f",
+  "wamrVersion": "2.4.3",
+  "llvmVersion": "18.1.8",
+  "wasmFile": "wamrc-riscv32.wasm",
+  "jsFile": "wamrc-riscv32.mjs",
+  "wasmBytes": 22716488,
+  "wasmSha256": "ad402c1000ba322dc7c1668f705e1e5f9caed6355ecbf766ac89b5c3fdba0c0d",
+  "jsBytes": 75657,
+  "jsSha256": "704bbb162c403700f76d6f961c641fc40e481c0d378db3d6b2f6ada49553ce99"
+}

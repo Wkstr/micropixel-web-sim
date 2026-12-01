@@ -32,6 +32,9 @@ export interface SysUiCallbacks {
   onSetBrightness(percent: number): void;
   onSetVolume(percent: number): void;
   onSetLocale(locale: string): void;
+  onLanguageSelect?(locale: string): void;
+  onLanguageConfirm?(locale: string): void;
+  onLanguageCancel?(): void;
   onSetTheme?(themeMode: number): void;
   onSetPerfOverlay?(enabled: boolean): void;
   onSetWifi?(enabled: boolean): void;
@@ -382,6 +385,35 @@ export class SysUiController {
     return ok;
   }
 
+  setLanguagePackState(opts: {
+    sheetOpen: boolean;
+    state: number;
+    selectedLocale: string;
+    downloadBytes: number;
+    requiredBytes: number;
+    freeBytes: number;
+    progress: number;
+  }): void {
+    if (!this.bridge) return;
+    this.bridge.setLanguagePackState(opts);
+    if (this.active && this.isShowingUi()) {
+      this.stepAndPresent(true);
+    }
+  }
+
+  applyLanguagePack(localeTag: string, ttfBytes: Uint8Array | null): boolean {
+    if (!this.bridge) return false;
+    const ok = this.bridge.applyLanguagePack(localeTag, ttfBytes);
+    if (this.active && this.isShowingUi()) {
+      this.stepAndPresent(true);
+    }
+    return ok;
+  }
+
+  getLanguageState(): { locale: string; state: number; languageView: boolean; languageSheet: boolean } | null {
+    return this.bridge ? this.bridge.getLanguageState() : null;
+  }
+
   setPerfMetrics(fps: number, frameUs: number, linearMemKib: number, frameCount: number): void {
     if (!this.bridge) return;
     this.bridge.setPerfMetrics({ fps, frameUs, linearMemKib, frameCount });
@@ -567,6 +599,19 @@ export class SysUiController {
             this.callbacks.onSetLocale(tag);
             break;
           }
+          case SysUiHostEventType.LANGUAGE_SELECT: {
+            const tag = SYSUI_LOCALES[ev.arg0] ?? "en";
+            this.callbacks.onLanguageSelect?.(tag);
+            break;
+          }
+          case SysUiHostEventType.LANGUAGE_CONFIRM: {
+            const tag = SYSUI_LOCALES[ev.arg0] ?? "en";
+            this.callbacks.onLanguageConfirm?.(tag);
+            break;
+          }
+          case SysUiHostEventType.LANGUAGE_CANCEL:
+            this.callbacks.onLanguageCancel?.();
+            break;
           case SysUiHostEventType.PERF_OVERLAY:
             this.callbacks.onSetPerfOverlay?.(ev.arg0 !== 0);
             break;

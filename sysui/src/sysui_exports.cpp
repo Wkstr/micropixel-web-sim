@@ -61,6 +61,9 @@ enum HostEventType : uint32_t {
     kHostEventSetAutoSleep = 13U,    // arg0 = enabled (0/1), arg1 = minutes
     kHostEventUninstallApp = 14U,    // arg0 = app_index
     kHostEventFormatExternalStorage = 15U,  // arg0 = 0
+    kHostEventLanguageSelect = 16U,  // arg0 = locale_idx (start preflight check)
+    kHostEventLanguageConfirm = 17U, // arg0 = locale_idx (user confirmed download/install)
+    kHostEventLanguageCancel = 18U,  // arg0 = 0 (user cancelled sheet / left language view)
 };
 
 struct HostEvent {
@@ -178,6 +181,14 @@ struct SysUiRuntime {
 
     SystemThemeMode theme_mode{SystemThemeMode::kPureBlack};
     uint32_t locale_index{0U};
+    bool language_view{false};
+    bool language_sheet{false};
+    uint32_t language_selected{0U};
+    uint32_t language_download_bytes{0U};
+    uint32_t language_required_bytes{0U};
+    uint32_t language_free_bytes{0U};
+    uint8_t language_progress{0U};
+    LanguageDownloadState language_state{LanguageDownloadState::kIdle};
     uint8_t brightness_percent{85U};
     uint8_t volume_percent{80U};
     uint8_t battery_percent{85U};
@@ -295,12 +306,25 @@ struct SysUiRuntime {
         return m;
     }
 
-    SystemMenuModel BuildSystemMenuModel(bool language_view = false) const {
+    static uint8_t ReadLanguageProgress(void* context) {
+        const auto* rt = static_cast<const SysUiRuntime*>(context);
+        return rt != nullptr ? rt->language_progress : 0U;
+    }
+
+    SystemMenuModel BuildSystemMenuModel() const {
         static constexpr std::array<const char*, 5U> kLocales = {"en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"};
         const char* loc = kLocales[std::min<size_t>(locale_index, kLocales.size() - 1U)];
         SystemMenuModel m{};
         m.language_view = language_view;
-        m.language_selected = locale_index;
+        m.language_sheet = language_sheet;
+        m.language_selected = language_sheet ? language_selected : locale_index;
+        m.language_download_bytes = language_download_bytes;
+        m.language_required_bytes = language_required_bytes;
+        m.language_free_bytes = language_free_bytes;
+        m.language_progress_reader = ReadLanguageProgress;
+        m.language_progress_context = const_cast<SysUiRuntime*>(this);
+        m.language_progress = language_progress;
+        m.language_state = language_state;
         m.locale = loc;
         m.language = LocaleDisplayName(loc);
         m.installed_app_count = static_cast<uint32_t>(apps.size());
@@ -480,15 +504,21 @@ void SysUiRuntime::ShowHallPage() {
     (void)sys_ui->ShowHall(model, ActionSinkCallback, this);
 }
 
-void SysUiRuntime::ShowSystemMenuPage(bool language_view) {
+void SysUiRuntime::ShowSystemMenuPage(bool show_language_view) {
     if (status_layer_open) {
         sys_ui->LeaveStatusLayer(static_cast<uint64_t>(esp_timer_get_time()));
         status_layer_open = false;
         status_layer_over_foreground = false;
     }
+    language_view = show_language_view;
+    if (!show_language_view) {
+        language_sheet = false;
+        language_state = LanguageDownloadState::kIdle;
+        language_progress = 0U;
+    }
     LeaveCurrentSubpage();
     active_page = ActivePage::kSystemMenu;
-    SystemMenuModel model = BuildSystemMenuModel(language_view);
+    SystemMenuModel model = BuildSystemMenuModel();
     (void)sys_ui->ShowSystemMenu(model, ActionSinkCallback, this);
 }
 
@@ -530,14 +560,30 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
             break;
         }
         case SystemUiActionType::kCloseSystemMenu: {
+            const bool busy = language_sheet && (language_state == LanguageDownloadState::kDownloading ||
+                                                 language_state == LanguageDownloadState::kApplying);
+            if (busy) break;
+            if (language_view) {
+                if (language_sheet) {
+                    PushHostEvent(kHostEventLanguageCancel);
+                }
+                language_view = false;
+                language_sheet = false;
+                language_state = LanguageDownloadState::kIdle;
+                language_progress = 0U;
+                ShowSystemMenuPage(false);
+                break;
+            }
             ShowHallPage();
             break;
         }
         case SystemUiActionType::kSelectSystemMenuItem: {
             const auto item = static_cast<SystemMenuItem>(action.value);
             if (item == SystemMenuItem::kLanguage) {
-                SystemMenuModel m = BuildSystemMenuModel(true);
-                sys_ui->UpdateSystemMenu(m);
+                language_sheet = false;
+                language_state = LanguageDownloadState::kIdle;
+                language_progress = 0U;
+                ShowSystemMenuPage(true);
                 break;
             }
             LeaveCurrentSubpage();
@@ -633,19 +679,40 @@ void SysUiRuntime::HandleDeferredAction(const SystemUiAction& action) {
             PushHostEvent(kHostEventSetTheme, static_cast<uint32_t>(theme_mode));
             break;
         }
-        case SystemUiActionType::kSelectLanguage:
+        case SystemUiActionType::kSelectLanguage: {
+            static constexpr size_t kLocaleCount = 5U;
+            const bool busy = language_sheet && (language_state == LanguageDownloadState::kChecking ||
+                                                 language_state == LanguageDownloadState::kDownloading ||
+                                                 language_state == LanguageDownloadState::kApplying);
+            if (!language_view || busy || action.value >= kLocaleCount) break;
+            if (action.value == locale_index) break;
+            language_selected = action.value;
+            language_sheet = true;
+            language_state = LanguageDownloadState::kChecking;
+            language_download_bytes = 0U;
+            language_required_bytes = 0U;
+            language_progress = 0U;
+            sys_ui->UpdateSystemMenu(BuildSystemMenuModel());
+            PushHostEvent(kHostEventLanguageSelect, language_selected);
+            break;
+        }
         case SystemUiActionType::kConfirmLanguage: {
-            static constexpr std::array<const char*, 5U> kLocales = {"en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"};
-            if (action.value < kLocales.size()) {
-                locale_index = action.value;
-                SetDisplayLocale(kLocales[locale_index]);
-                PushHostEvent(kHostEventSetLocale, locale_index);
-                ShowSystemMenuPage(false);
-            }
+            if (!language_sheet || language_state != LanguageDownloadState::kConfirm) break;
+            language_state = LanguageDownloadState::kDownloading;
+            language_progress = 0U;
+            sys_ui->UpdateSystemMenu(BuildSystemMenuModel());
+            PushHostEvent(kHostEventLanguageConfirm, language_selected);
             break;
         }
         case SystemUiActionType::kCancelLanguage: {
-            ShowSystemMenuPage(false);
+            const bool busy = language_state == LanguageDownloadState::kDownloading ||
+                              language_state == LanguageDownloadState::kApplying;
+            if (!language_sheet || busy) break;
+            language_sheet = false;
+            language_state = LanguageDownloadState::kIdle;
+            language_progress = 0U;
+            PushHostEvent(kHostEventLanguageCancel);
+            sys_ui->UpdateSystemMenu(BuildSystemMenuModel());
             break;
         }
         case SystemUiActionType::kSetAutoSleepTimeout: {
@@ -908,7 +975,7 @@ __attribute__((export_name("mp_sysui_set_apps_tsv"))) void mp_sysui_set_apps_tsv
             (void)rt.sys_ui->ShowAppManagement(m, ActionSinkCallback, &rt);
         }
     } else if (rt.active_page == ActivePage::kSystemMenu) {
-        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
     }
     if (rt.status_layer_open) {
         rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
@@ -1001,7 +1068,7 @@ __attribute__((export_name("mp_sysui_install_language_ttf"))) uint32_t mp_sysui_
         if (rt.active_page == ActivePage::kHall) {
             rt.ShowHallPage();
         } else if (rt.active_page == ActivePage::kSystemMenu) {
-            rt.ShowSystemMenuPage(false);
+            rt.ShowSystemMenuPage(rt.language_view);
         } else if (rt.display != nullptr) {
             lv_obj_invalidate(lv_screen_active());
         }
@@ -1010,6 +1077,89 @@ __attribute__((export_name("mp_sysui_install_language_ttf"))) uint32_t mp_sysui_
         }
     }
     return ok ? 1U : 0U;
+}
+
+__attribute__((export_name("mp_sysui_set_language_pack_state"))) void mp_sysui_set_language_pack_state(
+    uint32_t sheet_open, uint32_t state, uint32_t selected_idx, uint32_t download_bytes, uint32_t required_bytes,
+    uint32_t free_bytes, uint32_t progress) {
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized) return;
+    rt.language_sheet = sheet_open != 0U;
+    rt.language_state = static_cast<LanguageDownloadState>(
+        std::min<uint32_t>(state, static_cast<uint32_t>(LanguageDownloadState::kCurrent)));
+    if (selected_idx < 5U) {
+        rt.language_selected = selected_idx;
+    }
+    rt.language_download_bytes = download_bytes;
+    rt.language_required_bytes = required_bytes;
+    rt.language_free_bytes = free_bytes;
+    rt.language_progress = static_cast<uint8_t>(std::min<uint32_t>(progress, 100U));
+    if (rt.active_page == ActivePage::kSystemMenu) {
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
+    }
+}
+
+__attribute__((export_name("mp_sysui_apply_language_pack"))) uint32_t mp_sysui_apply_language_pack(
+    uint32_t locale_idx, const uint8_t* ttf_bytes, uint32_t len) {
+    static constexpr std::array<const char*, 5U> kLocales = {"en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"};
+    SysUiRuntime& rt = Rt();
+    if (!rt.initialized || locale_idx >= kLocales.size()) return 0U;
+
+    const std::span<const uint8_t> span =
+        (locale_idx != 0U && ttf_bytes != nullptr && len > 0U)
+            ? std::span<const uint8_t>{ttf_bytes, len}
+            : std::span<const uint8_t>{};
+    if (locale_idx != 0U && span.empty()) {
+        rt.language_state = LanguageDownloadState::kFailed;
+        if (rt.active_page == ActivePage::kSystemMenu) {
+            rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
+        }
+        return 0U;
+    }
+    if (!platform::lvgl::PrepareSystemLanguageFont(span)) {
+        platform::lvgl::AbortSystemLanguageFont();
+        rt.language_state = LanguageDownloadState::kFailed;
+        if (rt.active_page == ActivePage::kSystemMenu) {
+            rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
+        }
+        return 0U;
+    }
+    if (!platform::lvgl::CommitSystemLanguageFont(nullptr, nullptr)) {
+        platform::lvgl::AbortSystemLanguageFont();
+        rt.language_state = LanguageDownloadState::kFailed;
+        if (rt.active_page == ActivePage::kSystemMenu) {
+            rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
+        }
+        return 0U;
+    }
+
+    rt.locale_index = locale_idx;
+    SetDisplayLocale(kLocales[locale_idx]);
+    rt.language_sheet = false;
+    rt.language_state = LanguageDownloadState::kIdle;
+    rt.language_progress = 100U;
+
+    // Mirror host_controller.cpp: rebuild the active SystemMenu (staying in language view) or Hall
+    // so every label re-renders immediately in the newly activated locale & Noto font without reboot.
+    if (rt.active_page == ActivePage::kSystemMenu) {
+        rt.ShowSystemMenuPage(rt.language_view);
+    } else if (rt.active_page == ActivePage::kHall) {
+        rt.ShowHallPage();
+    } else if (rt.display != nullptr) {
+        lv_obj_invalidate(lv_screen_active());
+    }
+    if (rt.status_layer_open) {
+        rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
+    }
+    return 1U;
+}
+
+__attribute__((export_name("mp_sysui_get_language_state"))) uint32_t mp_sysui_get_language_state(void) {
+    SysUiRuntime& rt = Rt();
+    return (static_cast<uint32_t>(rt.locale_index & 0xFFU)) |
+           (static_cast<uint32_t>(rt.language_state) << 8U) |
+           ((rt.language_view ? 1U : 0U) << 16U) |
+           ((rt.language_sheet ? 1U : 0U) << 17U);
 }
 
 __attribute__((export_name("mp_sysui_set_perf_metrics"))) void mp_sysui_set_perf_metrics(
@@ -1053,7 +1203,7 @@ __attribute__((export_name("mp_sysui_set_wifi_enabled"))) void mp_sysui_set_wifi
     } else if (rt.active_page == ActivePage::kWifiSettings) {
         rt.sys_ui->UpdateWifiSettings(rt.BuildWifiSettingsModel());
     } else if (rt.active_page == ActivePage::kSystemMenu) {
-        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
     }
     if (rt.status_layer_open) {
         rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());
@@ -1073,7 +1223,7 @@ __attribute__((export_name("mp_sysui_set_auto_sleep"))) void mp_sysui_set_auto_s
                                .idle_power_action = rt.idle_action};
         rt.sys_ui->UpdatePowerManagement(m);
     } else if (rt.active_page == ActivePage::kSystemMenu) {
-        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel(false));
+        rt.sys_ui->UpdateSystemMenu(rt.BuildSystemMenuModel());
     }
     if (rt.status_layer_open) {
         rt.sys_ui->UpdateStatusLayer(rt.BuildStatusLayerModel());

@@ -237,6 +237,13 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                 self._send_json({"commands": state.drain_commands(), "reloadToken": state.reload_token})
                 return
 
+            if route == "/api/sim/packager-health":
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import bundle_packager  # type: ignore[import-not-found]
+
+                self._send_json(bundle_packager.probe_packager_capabilities())
+                return
+
             if route == "/api/sim/screenshot":
                 # Ask browser for fresh screenshot if connected, else return last cached PNG
                 with state.lock:
@@ -266,7 +273,7 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
             ctype, _ = mimetypes.guess_type(str(candidate))
             if candidate.suffix == ".wasm":
                 ctype = "application/wasm"
-            elif candidate.suffix == ".js":
+            elif candidate.suffix in (".js", ".mjs"):
                 ctype = "application/javascript; charset=utf-8"
             elif candidate.suffix == ".css":
                 ctype = "text/css; charset=utf-8"
@@ -279,6 +286,54 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             route = parsed.path
+
+            if route == "/api/sim/package-bundle":
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import bundle_packager  # type: ignore[import-not-found]
+
+                qs = urllib.parse.parse_qs(parsed.query)
+                target = (
+                    qs.get("target", [""])[0]
+                    or self.headers.get("X-MicroPixel-Target", "")
+                    or "riscv32-ilp32f"
+                ).strip()
+                app_id = (qs.get("appId", [""])[0] or self.headers.get("X-MicroPixel-App-Id", "")).strip() or None
+                title = (qs.get("title", [""])[0] or self.headers.get("X-MicroPixel-Title", "")).strip() or None
+                version = (qs.get("version", [""])[0] or self.headers.get("X-MicroPixel-Version", "")).strip() or None
+
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > bundle_packager.MAX_UPLOAD_BYTES:
+                    self._send_json({"error": f"Invalid upload length: {length}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                raw = self.rfile.read(length)
+                try:
+                    result = bundle_packager.package_input_to_bundle(
+                        raw,
+                        target=target,
+                        app_id_override=app_id,
+                        title_override=title,
+                        version_override=version,
+                    )
+                except bundle_packager.PackagerError as exc:
+                    self._send_json({"error": str(exc)}, exc.status)
+                    return
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+
+                self.send_response(int(HTTPStatus.OK))
+                self._send_coop_headers()
+                self.send_header("Content-Type", "application/vnd.micropixel.app")
+                self.send_header("Content-Length", str(len(result.bundle_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-MicroPixel-App-Id", result.app_id)
+                self.send_header("X-MicroPixel-Target", result.target)
+                self.send_header("X-MicroPixel-Version", result.version)
+                self.send_header("X-MicroPixel-Sha256", result.sha256)
+                self.end_headers()
+                self.wfile.write(result.bundle_bytes)
+                return
+
             body = self._read_json()
 
             if route == "/api/sim/bridge/telemetry":

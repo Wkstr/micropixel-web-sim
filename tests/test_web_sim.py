@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -20,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(REPO_ROOT / "server"))
 
 import build_builtin_apps  # type: ignore[import-not-found]
+import bundle_packager  # type: ignore[import-not-found]
 import sim_bridge  # type: ignore[import-not-found]
 
 
@@ -27,15 +29,25 @@ class PrebuiltArtifactsTest(unittest.TestCase):
     def test_prebuilt_core_and_catalog_exist(self) -> None:
         core_wasm = REPO_ROOT / "artifacts" / "micropixel-core.wasm"
         sysui_wasm = REPO_ROOT / "artifacts" / "micropixel-sysui.wasm"
-        cjk_font = REPO_ROOT / "artifacts" / "fonts" / "sysui-cjk-subset.ttf"
+        lang_manifest = REPO_ROOT / "artifacts" / "fonts" / "language-packs.json"
         catalog_path = REPO_ROOT / "artifacts" / "apps" / "catalog.json"
         self.assertTrue(core_wasm.is_file(), f"Missing {core_wasm}")
         self.assertTrue(sysui_wasm.is_file(), f"Missing {sysui_wasm}")
-        self.assertTrue(cjk_font.is_file(), f"Missing {cjk_font}")
-        self.assertLess(cjk_font.stat().st_size, 300 * 1024)
+        self.assertTrue(lang_manifest.is_file(), f"Missing {lang_manifest}")
+        packs_data = json.loads(lang_manifest.read_text(encoding="utf-8"))
+        packs = packs_data.get("packs", [])
+        self.assertEqual(len(packs), 5)
+        for pack in packs:
+            if not pack.get("builtin"):
+                pack_file = REPO_ROOT / pack["url"].removeprefix("./")
+                self.assertTrue(pack_file.is_file(), f"Missing language pack bundle: {pack_file}")
+                self.assertEqual(pack_file.read_bytes()[:8], b"MPXBNDL\x00")
         self.assertTrue(catalog_path.is_file(), f"Missing {catalog_path}")
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(catalog.get("apps", [])), 1)
+        app_ids = [item["id"] for item in catalog.get("apps", [])]
+        self.assertEqual(len(app_ids), 9)
+        self.assertNotIn("font-benchmark", app_ids)
+        self.assertNotIn("polygon-benchmark", app_ids)
         for item in catalog["apps"]:
             self.assertTrue(item["packageUrl"].startswith("./artifacts/apps/"))
             pkg_file = REPO_ROOT / item["packageUrl"].removeprefix("./")
@@ -151,6 +163,74 @@ class SimBridgeHttpTest(unittest.TestCase):
                 self.assertEqual(logs["entries"][0]["message"], "hello sim")
             finally:
                 server.shutdown()
+
+
+class BundlePackagerTest(unittest.TestCase):
+    def test_mpxsim_to_mpxbndl_and_http_cors_roundtrip(self) -> None:
+        blocks_mpxsim = REPO_ROOT / "artifacts" / "apps" / "blocks.mpxsim"
+        self.assertTrue(blocks_mpxsim.is_file())
+        raw_mpxsim = blocks_mpxsim.read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Create a deterministic fake wamrc executable to verify exact CLI plumbing and MPXBNDL output
+            fake_wamrc = Path(tmp) / "fake-wamrc.sh"
+            fake_wamrc.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then echo 'wamrc 2.4.3'; exit 0; fi\n"
+                "out=''\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else shift; fi\n"
+                "done\n"
+                "printf '\\000aot\\001\\000\\000\\000MOCKAOTDATA' > \"$out\"\n",
+                encoding="utf-8",
+            )
+            fake_wamrc.chmod(0o755)
+
+            res = bundle_packager.package_input_to_bundle(
+                raw_mpxsim,
+                target="riscv32-ilp32f",
+                wamrc_path=str(fake_wamrc),
+            )
+            self.assertEqual(res.app_id, "micropixel.blocks")
+            self.assertEqual(res.target, "riscv32-ilp32f")
+            self.assertEqual(res.bundle_bytes[:8], b"MPXBNDL\x00")
+            self.assertEqual(len(res.bundle_bytes) % (64 * 1024), 0)
+
+            # Verify standalone HTTP server health + package CORS/CORP headers
+            old_wamrc = os.environ.get("WAMRC")
+            os.environ["WAMRC"] = str(fake_wamrc)
+            httpd = bundle_packager.create_packager_server(host="127.0.0.1", port=0)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=5) as resp:
+                    self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+                    self.assertEqual(resp.headers.get("Cross-Origin-Resource-Policy"), "cross-origin")
+                    health = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(health["ok"])
+                    self.assertIn("riscv32-ilp32f", health["targets"])
+
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/package?target=riscv32-ilp32f",
+                    data=raw_mpxsim,
+                    method="POST",
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+                    self.assertEqual(resp.headers.get("Cross-Origin-Resource-Policy"), "cross-origin")
+                    self.assertEqual(resp.headers.get("X-MicroPixel-App-Id"), "micropixel.blocks")
+                    self.assertEqual(resp.headers.get("X-MicroPixel-Target"), "riscv32-ilp32f")
+                    body = resp.read()
+                    self.assertEqual(body[:8], b"MPXBNDL\x00")
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                if old_wamrc is None:
+                    os.environ.pop("WAMRC", None)
+                else:
+                    os.environ["WAMRC"] = old_wamrc
 
 
 if __name__ == "__main__":

@@ -15,12 +15,6 @@
         "active": "9158f1ab269eae8324e1e2eb0f169144ea686aae5406290a8990db787e1ff0de"
       }
     },
-    "font-benchmark": {
-      "boardId": "metalio-claw4",
-      "captures": {
-        "boot": "b5f1b1bcee206dc4f52b56df0282ff4690d58b6afd22fff4a99c782a2111c47a"
-      }
-    },
     "gravity-balls": {
       "boardId": "reterminal-d1001",
       "captures": {
@@ -38,12 +32,6 @@
       "boardId": "reterminal-d1001",
       "captures": {
         "boot": "def8ec50916058a8571045c2388ca599be15909568955e5288beee2a5b238844"
-      }
-    },
-    "polygon-benchmark": {
-      "boardId": "reterminal-d1001",
-      "captures": {
-        "final": "268b1b512391ceea38dc50e6f8460b72700108b567ae300d52220d80d45dec7e"
       }
     },
     "sdk-demo": {

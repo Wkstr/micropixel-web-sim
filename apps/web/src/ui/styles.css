@@ -1528,3 +1528,122 @@ body.embed-mode .devtools {
   border-radius: 8px;
   padding: 6px 8px;
 }
+
+/* ---- Deploy to Device Modal ---- */
+.deploy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+
+.deploy-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.deploy-select,
+.deploy-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.deploy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.deploy-row .deploy-input {
+  flex: 1;
+}
+
+.deploy-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 12px;
+  cursor: pointer;
+}
+
+.deploy-status {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  font-size: 12.5px;
+  margin-bottom: 12px;
+}
+
+.deploy-status.ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.deploy-status.err {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.deploy-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.deploy-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 150ms ease;
+}
+
+.deploy-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.deploy-actions .btn-primary {
+  flex: 1;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.deploy-actions .btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.deploy-packager-details {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.deploy-packager-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}

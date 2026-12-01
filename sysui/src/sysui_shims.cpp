@@ -46,36 +46,36 @@ struct PendingBgJob {
 std::vector<PendingBgJob> g_bg_jobs;
 
 // D1001 portrait_800x1280 uses the Large system font profile (14/18/24/32 px)
-// plus optional CJK BoundedTtfFont fallback installed from the browser.
-std::vector<uint8_t> g_lang_ttf;
-std::array<std::unique_ptr<platform::lvgl::BoundedTtfFont>, 4U> g_lang_fonts{};
+// plus A/B double-bank BoundedTtfFont language pack fallback (matching firmware system_fonts.cpp).
+struct LanguageFontBank {
+    std::vector<uint8_t> ttf_bytes;
+    std::array<std::unique_ptr<platform::lvgl::BoundedTtfFont>, 4U> fonts{};
+    void Reset() {
+        for (auto& f : fonts) f.reset();
+        ttf_bytes.clear();
+    }
+};
+
+std::array<LanguageFontBank, 2U> g_lang_banks{};
+uint8_t g_active_bank = 0U;
+bool g_prepared = false;
+bool g_prepared_english = false;
 std::array<lv_font_t, 4U> g_system_fonts{};
 bool g_system_fonts_ready = false;
 
-void RebuildSystemFonts() {
-    static constexpr std::array<const lv_font_t*, 4U> kBase = {
-        &font_builtin_latin_14,
-        &font_builtin_latin_18,
-        &font_builtin_latin_24,
-        &font_builtin_latin_32,
-    };
-    static constexpr std::array<uint32_t, 4U> kSizes = {14U, 18U, 24U, 32U};
-    const bool has_lang = !g_lang_ttf.empty();
+static constexpr std::array<const lv_font_t*, 4U> kBaseLatinFonts = {
+    &font_builtin_latin_14,
+    &font_builtin_latin_18,
+    &font_builtin_latin_24,
+    &font_builtin_latin_32,
+};
+static constexpr std::array<uint32_t, 4U> kSystemFontSizes = {14U, 18U, 24U, 32U};
+
+void EnsureBaseSystemFonts() {
+    if (g_system_fonts_ready) return;
     for (size_t i = 0U; i < 4U; ++i) {
-        g_system_fonts[i] = *kBase[i];
-        if (has_lang) {
-            auto ttf = std::make_unique<platform::lvgl::BoundedTtfFont>();
-            if (ttf->Initialize(g_lang_ttf, kSizes[i])) {
-                g_system_fonts[i].fallback = ttf->font();
-                g_lang_fonts[i] = std::move(ttf);
-            } else {
-                g_lang_fonts[i].reset();
-                g_system_fonts[i].fallback = nullptr;
-            }
-        } else {
-            g_lang_fonts[i].reset();
-            g_system_fonts[i].fallback = nullptr;
-        }
+        g_system_fonts[i] = *kBaseLatinFonts[i];
+        g_system_fonts[i].fallback = nullptr;
     }
     g_system_fonts_ready = true;
 }
@@ -96,14 +96,12 @@ void DrainBackgroundJobs() {
 }
 
 bool InstallLanguageTtf(const uint8_t* bytes, uint32_t length) {
-    if (bytes == nullptr || length == 0U) {
-        g_lang_ttf.clear();
-        RebuildSystemFonts();
-        return true;
+    std::span<const uint8_t> span =
+        (bytes != nullptr && length > 0U) ? std::span<const uint8_t>{bytes, length} : std::span<const uint8_t>{};
+    if (!platform::lvgl::PrepareSystemLanguageFont(span)) {
+        return false;
     }
-    g_lang_ttf.assign(bytes, bytes + length);
-    RebuildSystemFonts();
-    return g_lang_fonts[0] != nullptr;
+    return platform::lvgl::CommitSystemLanguageFont(nullptr, nullptr);
 }
 
 }  // namespace micropixel::sysui_sim
@@ -128,23 +126,60 @@ void BackgroundExecutor::Shutdown() {
 namespace micropixel::platform::lvgl {
 
 esp_err_t InitializeSystemFonts() {
-    sysui_sim::RebuildSystemFonts();
+    sysui_sim::EnsureBaseSystemFonts();
     return ESP_OK;
 }
 
 bool PrepareSystemLanguageFont(std::span<const uint8_t> verified_bytes) {
-    return sysui_sim::InstallLanguageTtf(verified_bytes.data(), static_cast<uint32_t>(verified_bytes.size()));
+    sysui_sim::EnsureBaseSystemFonts();
+    const uint8_t candidate = static_cast<uint8_t>(1U - sysui_sim::g_active_bank);
+    auto& bank = sysui_sim::g_lang_banks[candidate];
+    bank.Reset();
+    sysui_sim::g_prepared = false;
+    sysui_sim::g_prepared_english = verified_bytes.empty();
+
+    if (!verified_bytes.empty()) {
+        bank.ttf_bytes.assign(verified_bytes.begin(), verified_bytes.end());
+        for (size_t i = 0U; i < 4U; ++i) {
+            auto ttf = std::make_unique<BoundedTtfFont>();
+            if (!ttf->Initialize(bank.ttf_bytes, sysui_sim::kSystemFontSizes[i])) {
+                bank.Reset();
+                return false;
+            }
+            bank.fonts[i] = std::move(ttf);
+        }
+    }
+    sysui_sim::g_prepared = true;
+    return true;
 }
 
 bool CommitSystemLanguageFont(CommitLanguageSetting commit_setting, void* context) {
-    return commit_setting == nullptr || commit_setting(context);
+    if (!sysui_sim::g_prepared) return false;
+    if (commit_setting != nullptr && !commit_setting(context)) {
+        return false;
+    }
+    const uint8_t candidate = static_cast<uint8_t>(1U - sysui_sim::g_active_bank);
+    auto& bank = sysui_sim::g_lang_banks[candidate];
+    for (size_t i = 0U; i < 4U; ++i) {
+        sysui_sim::g_system_fonts[i] = *sysui_sim::kBaseLatinFonts[i];
+        sysui_sim::g_system_fonts[i].fallback =
+            sysui_sim::g_prepared_english ? nullptr : bank.fonts[i]->font();
+    }
+    sysui_sim::g_lang_banks[sysui_sim::g_active_bank].Reset();
+    sysui_sim::g_active_bank = candidate;
+    sysui_sim::g_prepared = false;
+    return true;
 }
 
-void AbortSystemLanguageFont() {}
+void AbortSystemLanguageFont() {
+    const uint8_t candidate = static_cast<uint8_t>(1U - sysui_sim::g_active_bank);
+    sysui_sim::g_lang_banks[candidate].Reset();
+    sysui_sim::g_prepared = false;
+}
 
 const lv_font_t* SystemFont(SystemFontRole role, const lv_font_t* fallback) {
     if (!sysui_sim::g_system_fonts_ready) {
-        sysui_sim::RebuildSystemFonts();
+        sysui_sim::EnsureBaseSystemFonts();
     }
     const size_t idx = static_cast<size_t>(role);
     if (idx < sysui_sim::g_system_fonts.size()) {

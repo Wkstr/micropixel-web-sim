@@ -10,8 +10,12 @@ import {
   TouchPhase,
   findPackageCoverAsset,
   getBoardProfile,
+  isMpxBundle,
+  isStaticTrueTypeFont,
   listBoardProfiles,
   loadAppBuffer,
+  parseAppBundleHeader,
+  parseLanguagePackBundle,
   type AbiTraceEntry,
   type AppDiagnostic,
   type BoardProfile,
@@ -38,6 +42,7 @@ import {
   DEFAULT_SYSTEM_SETTINGS,
   clearInstalledApps,
   clearKvSnapshot,
+  clearLanguagePacks,
   clearSystemSettings,
   deleteInstalledApp,
   listInstalledApps,
@@ -47,6 +52,17 @@ import {
   type PersistedSystemSettings,
   type StoredInstalledApp,
 } from "./shell/storage-idb.js";
+import { LanguagePackManager, type LanguagePackHostContext } from "./shell/language-pack-manager.js";
+import {
+  checkPackagerHealth,
+  compileToHardwareBundle,
+  inferAotTargetFromChip,
+  resolvePackagerEndpoint,
+  type HardwareAotTarget,
+  type PackagerEndpoint,
+  type PackagerHealthInfo,
+} from "./shell/device-deployer.js";
+import { clearWamrcCache } from "./shell/wamrc-browser-compiler.js";
 import { SysUiController, type SysUiCatalogApp } from "./shell/sysui-controller.js";
 import {
   WebSerialMpx1Client,
@@ -110,8 +126,6 @@ const APP_BADGE_META: Record<string, { icon: string; tag: string; accent: string
   tilt: { icon: "◎", tag: "IMU", accent: "#14b8a6" },
   "sdk-demo": { icon: "✦", tag: "Demo", accent: "#6366f1" },
   "chinese-demo": { icon: "文", tag: "i18n", accent: "#ec4899" },
-  "font-benchmark": { icon: "Aa", tag: "Bench", accent: "#f97316" },
-  "polygon-benchmark": { icon: "△", tag: "Bench", accent: "#10b981" },
 };
 
 const params = new URLSearchParams(location.search);
@@ -141,8 +155,19 @@ let sleepingSuspendedGuest = false;
 let rebooting = false;
 let perfOverlayEnabled = DEFAULT_SYSTEM_SETTINGS.perfOverlayEnabled;
 let sysuiThemeMode = DEFAULT_SYSTEM_SETTINGS.themeMode;
-let defaultCjkFontBytes: Uint8Array | null = null;
-let customFontUploaded = false;
+let deviceLocale = DEFAULT_SYSTEM_SETTINGS.locale;
+let packagerUrlSetting = DEFAULT_SYSTEM_SETTINGS.packagerUrl;
+let activeLanguageTtfBytes: Uint8Array | null = null;
+const languagePackManager = new LanguagePackManager();
+let deploySelectedAppId = "";
+let deploySelectedTarget: HardwareAotTarget = "riscv32-ilp32f";
+let deployAutoStart = true;
+let deployBusy = false;
+let deployStatusText = "";
+let deployStatusKind: "info" | "ok" | "warn" | "err" = "info";
+let deployProgressPct = 0;
+let packagerHealth: PackagerHealthInfo | null = null;
+let currentAdhocAppBytes: { appId: string; title: string; version: string; bytes: Uint8Array } | null = null;
 let suspended = false;
 let runningCatalogIndex = -1;
 let savedGuestFrameForStatus: ImageData | null = null;
@@ -201,16 +226,14 @@ root.innerHTML = `
       <span id="lbl-open-app-text">Open App</span>
       <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip" hidden />
     </label>
-    <label id="lbl-cjk-font" class="btn" title="Load optional CJK .ttf/.cbin font pack">
-      <span id="lbl-cjk-font-text">CJK Font</span>
-      <input id="file-font" type="file" accept=".ttf,.cbin" hidden />
+    <button id="btn-deploy" title="Compile AOT bundle and deploy simulated app directly to USB MicroPixel hardware">Deploy</button>
+    <label id="lbl-cjk-font" class="btn" title="Override system language font with a local .bundle.bin or .ttf file">
+      <span id="lbl-cjk-font-text">Font Pack</span>
+      <input id="file-font" type="file" accept=".ttf,.bin" hidden />
     </label>
-    <select id="locale-select" title="System Locale">
-      <option value="en">en</option>
-      <option value="zh-CN">zh-CN</option>
-      <option value="zh-TW">zh-TW</option>
-      <option value="ja-JP">ja-JP</option>
-      <option value="ko-KR">ko-KR</option>
+    <select id="locale-select" title="Simulator UI Language">
+      <option value="en">English</option>
+      <option value="zh-CN">简体中文</option>
     </select>
     <button id="btn-home" title="Return to App Hall (suspends running app on D1001)">Home</button>
     <button id="btn-control" title="Toggle D1001 Control Center (or swipe down from top edge)" hidden>Control</button>
@@ -252,6 +275,15 @@ root.innerHTML = `
       <div id="help-modal-body" class="modal-body"></div>
     </div>
   </div>
+  <div id="deploy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deploy-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="deploy-modal-title">Deploy to Real Hardware</h3>
+        <button id="btn-deploy-close" class="btn-sm" type="button">Close</button>
+      </div>
+      <div id="deploy-modal-body" class="modal-body"></div>
+    </div>
+  </div>
 `;
 
 const brandLabel = document.getElementById("brand-label") as HTMLSpanElement;
@@ -259,6 +291,7 @@ const boardSelect = document.getElementById("board-select") as HTMLSelectElement
 const appSelect = document.getElementById("app-select") as HTMLSelectElement;
 const lblOpenApp = document.getElementById("lbl-open-app") as HTMLLabelElement;
 const lblOpenAppText = document.getElementById("lbl-open-app-text") as HTMLSpanElement;
+const btnDeploy = document.getElementById("btn-deploy") as HTMLButtonElement;
 const lblCjkFont = document.getElementById("lbl-cjk-font") as HTMLLabelElement;
 const lblCjkFontText = document.getElementById("lbl-cjk-font-text") as HTMLSpanElement;
 const fileApp = document.getElementById("file-app") as HTMLInputElement;
@@ -287,6 +320,10 @@ const helpModal = document.getElementById("help-modal") as HTMLElement;
 const helpModalTitle = document.getElementById("help-modal-title") as HTMLElement;
 const helpModalBody = document.getElementById("help-modal-body") as HTMLElement;
 const btnHelpClose = document.getElementById("btn-help-close") as HTMLButtonElement;
+const deployModal = document.getElementById("deploy-modal") as HTMLElement;
+const deployModalTitle = document.getElementById("deploy-modal-title") as HTMLElement;
+const deployModalBody = document.getElementById("deploy-modal-body") as HTMLElement;
+const btnDeployClose = document.getElementById("btn-deploy-close") as HTMLButtonElement;
 
 function showToast(
   message: string,
@@ -362,6 +399,418 @@ helpModal.onclick = (ev) => {
   if (ev.target === helpModal) setHelpModalVisible(false);
 };
 
+function getActivePackagerEndpoint(target: HardwareAotTarget = deploySelectedTarget): PackagerEndpoint {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  return resolvePackagerEndpoint({
+    target,
+    queryParam: params.get("packagerUrl"),
+    savedUrl: packagerUrlSetting,
+    envUrl: env.VITE_PACKAGER_URL ?? "",
+    wamrcQueryParam: params.get("wamrcUrl"),
+    wamrcEnvUrl: env.VITE_WAMRC_URL ?? "",
+    pageHref: location.href,
+    hostname: location.hostname,
+  });
+}
+
+async function resolveDeployAppSource(
+  appKey: string,
+): Promise<{ appId: string; title: string; version: string; rawBytes: Uint8Array } | null> {
+  if (appKey === "__adhoc__" && currentAdhocAppBytes) {
+    return {
+      appId: currentAdhocAppBytes.appId,
+      title: currentAdhocAppBytes.title,
+      version: currentAdhocAppBytes.version,
+      rawBytes: currentAdhocAppBytes.bytes,
+    };
+  }
+  const entry = catalogItems.find((a) => a.id === appKey || a.appId === appKey);
+  if (!entry) return null;
+  if (entry.storedApp) {
+    return {
+      appId: entry.appId,
+      title: entry.title,
+      version: entry.version,
+      rawBytes: entry.storedApp.packageBytes,
+    };
+  }
+  if (entry.packageUrl) {
+    const resp = await fetch(entry.packageUrl);
+    if (!resp.ok) throw new Error(`Failed to load ${entry.packageUrl}: HTTP ${resp.status}`);
+    return {
+      appId: entry.appId,
+      title: entry.title,
+      version: entry.version,
+      rawBytes: new Uint8Array(await resp.arrayBuffer()),
+    };
+  }
+  return null;
+}
+
+async function refreshPackagerHealth(): Promise<void> {
+  packagerHealth = await checkPackagerHealth(getActivePackagerEndpoint());
+  if (!deployModal.classList.contains("hidden")) renderDeployModal();
+}
+
+async function connectUsbFromDeploy(): Promise<boolean> {
+  if (serialClient.isConnected()) return true;
+  if (!WebSerialMpx1Client.isSupported()) {
+    throw new Error(t("serialUnsupported"));
+  }
+  serialBusy = true;
+  try {
+    await serialClient.connect(115200);
+    serialDeviceStatus = await serialClient.getDeviceStatus();
+    serialDeviceApps = await serialClient.listAllApps();
+    deploySelectedTarget = inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id);
+    showToast(t("toastSerialConnected", { board: serialDeviceStatus.board }), "ok");
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+    return true;
+  } catch (err) {
+    await serialClient.disconnect();
+    throw err;
+  } finally {
+    serialBusy = false;
+  }
+}
+
+async function runDeployAction(mode: "flash" | "export"): Promise<void> {
+  if (deployBusy) return;
+  const appKey = deploySelectedAppId || currentCatalogId || catalogItems[0]?.id || "";
+  if (!appKey) {
+    deployStatusKind = "err";
+    deployStatusText = t("deployNoApps");
+    renderDeployModal();
+    return;
+  }
+
+  deployBusy = true;
+  deployProgressPct = 5;
+  deployStatusKind = "info";
+  try {
+    if (mode === "flash" && !serialClient.isConnected()) {
+      deployStatusText = t("serialConnect") + "…";
+      renderDeployModal();
+      await connectUsbFromDeploy();
+    }
+
+    const target: HardwareAotTarget =
+      mode === "flash" && serialDeviceStatus
+        ? inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id)
+        : deploySelectedTarget;
+    deploySelectedTarget = target;
+
+    const source = await resolveDeployAppSource(appKey);
+    if (!source) {
+      throw new Error(t("deployNoApps"));
+    }
+
+    const endpoint = getActivePackagerEndpoint(target);
+    deployStatusText =
+      endpoint.mode === "browser-wasm"
+        ? t("deployStageCompilingBrowser", { target })
+        : t("deployStageCompiling", { target });
+    deployProgressPct = 15;
+    renderDeployModal();
+
+    const compiled = await compileToHardwareBundle({
+      rawBytes: source.rawBytes,
+      appId: source.appId,
+      title: source.title,
+      version: source.version,
+      target,
+      endpoint,
+      onWamrcProgress: (prog) => {
+        if (prog.stage === "downloading") {
+          const loadedMib = ((prog.loaded ?? 0) / (1024 * 1024)).toFixed(1);
+          if (prog.total && prog.total > 0 && prog.pct !== undefined) {
+            const totalMib = (prog.total / (1024 * 1024)).toFixed(1);
+            deployStatusText = t("deployStageDownloadingWamrc", {
+              loaded: loadedMib,
+              total: totalMib,
+              pct: prog.pct,
+            });
+            deployProgressPct = 10 + Math.round((prog.pct * 20) / 100);
+          } else {
+            deployStatusText = t("deployStageDownloadingWamrcUnknown", { loaded: loadedMib });
+            deployProgressPct = 18;
+          }
+        } else if (prog.stage === "cache-hit") {
+          deployStatusText = t("deployStageCacheHit");
+          deployProgressPct = 28;
+        } else if (prog.stage === "instantiating") {
+          deployStatusText = t("deployStageInstantiating");
+          deployProgressPct = 30;
+        } else if (prog.stage === "compiling") {
+          deployStatusText = t("deployStageCompilingBrowser", { target });
+          deployProgressPct = 32;
+        }
+        renderDeployModal();
+      },
+    });
+    if (compiled.compiledInBrowser) {
+      void refreshPackagerHealth();
+    }
+    const sizeKib = Math.max(1, Math.round(compiled.bundleBytes.byteLength / 1024));
+
+    if (mode === "export") {
+      const fileName = `${compiled.appId}-${compiled.version}-${compiled.target}.bundle.bin`;
+      const blob = new Blob([compiled.bundleBytes as BlobPart], { type: "application/vnd.micropixel.app" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      deployProgressPct = 100;
+      deployStatusKind = "ok";
+      deployStatusText = t("deployExported", { name: fileName, kib: sizeKib });
+      showToast(deployStatusText, "ok");
+      return;
+    }
+
+    // Flash directly to connected USB hardware via MPX1 protocol
+    deployProgressPct = 35;
+    deployStatusText = t("deployStageFlashing", { appId: compiled.appId, pct: 0 });
+    renderDeployModal();
+
+    await serialClient.installMpk(compiled.appId, compiled.bundleBytes, (pct) => {
+      deployProgressPct = 35 + Math.round((pct * 55) / 100);
+      deployStatusText = t("deployStageFlashing", { appId: compiled.appId, pct });
+      renderDeployModal();
+    });
+
+    if (deployAutoStart) {
+      deployProgressPct = 95;
+      deployStatusText = t("deployStageStarting", { appId: compiled.appId });
+      renderDeployModal();
+      await serialClient.startApp(compiled.appId);
+    }
+
+    serialDeviceStatus = await serialClient.getDeviceStatus();
+    serialDeviceApps = await serialClient.listAllApps();
+    if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
+
+    deployProgressPct = 100;
+    deployStatusKind = "ok";
+    deployStatusText = t("deployStageDone", {
+      appId: compiled.appId,
+      kib: sizeKib,
+      board: serialDeviceStatus?.board || target,
+    });
+    showToast(deployStatusText, "ok");
+  } catch (err) {
+    deployStatusKind = "err";
+    deployStatusText = err instanceof Error ? err.message : String(err);
+    showToast(deployStatusText, "err");
+  } finally {
+    deployBusy = false;
+    renderDeployModal();
+  }
+}
+
+function renderDeployModal(): void {
+  deployModalTitle.textContent = t("deployTitle");
+  btnDeployClose.textContent = t("helpClose");
+
+  const connected = serialClient.isConnected();
+  const webSerialSupported = WebSerialMpx1Client.isSupported();
+  const endpoint = getActivePackagerEndpoint();
+
+  if (!deploySelectedAppId) {
+    deploySelectedAppId =
+      currentCatalogId || (currentAdhocAppBytes ? "__adhoc__" : "") || catalogItems[0]?.id || "";
+  }
+  if (connected && serialDeviceStatus) {
+    deploySelectedTarget = inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id);
+  }
+
+  const appOptionsHtml = [
+    ...(currentAdhocAppBytes
+      ? [
+          `<option value="__adhoc__" ${deploySelectedAppId === "__adhoc__" ? "selected" : ""}>${escapeHtml(
+            `${currentAdhocAppBytes.title} (${currentAdhocAppBytes.appId})`,
+          )}</option>`,
+        ]
+      : []),
+    ...catalogItems.map(
+      (item) =>
+        `<option value="${escapeHtml(item.id)}" ${deploySelectedAppId === item.id ? "selected" : ""}>${escapeHtml(
+          `${item.title} (${item.appId} v${item.version})`,
+        )}</option>`,
+    ),
+  ].join("");
+
+  const packagerPill = packagerHealth?.browserWasm
+    ? `<span class="badge ok">${escapeHtml(
+        packagerHealth.browserWasm.cached
+          ? t("deployCompilerBrowserCached", {
+              mib: (packagerHealth.browserWasm.cachedBytes / (1024 * 1024)).toFixed(1),
+            })
+          : t("deployCompilerBrowserLazy"),
+      )}</span>`
+    : packagerHealth?.reachable && packagerHealth.targets.length > 0
+      ? `<span class="badge ok">${escapeHtml(
+          t("deployPackagerReady", {
+            endpoint: packagerHealth.endpointUrl,
+            targets: packagerHealth.targets.join(", "),
+          }),
+        )}</span>`
+      : `<span class="badge warn">${escapeHtml(
+          t("deployPackagerUnavailable", {
+            detail: packagerHealth?.detail || (endpoint.mode === "unconfigured" ? "URL not set" : "checking…"),
+          }),
+        )}</span>`;
+  const showClearCacheBtn = Boolean(packagerHealth?.browserWasm?.cached);
+
+  deployModalBody.innerHTML = `
+    <div class="deploy-field">
+      <label class="deploy-label" for="deploy-app-select">${escapeHtml(t("deployAppLabel"))}</label>
+      <select id="deploy-app-select" class="deploy-select" ${deployBusy ? "disabled" : ""}>
+        ${appOptionsHtml || `<option value="">${escapeHtml(t("deployNoApps"))}</option>`}
+      </select>
+    </div>
+
+    <div class="deploy-field">
+      <label class="deploy-label">${escapeHtml(t("deployUsbLabel"))}</label>
+      <div class="deploy-row">
+        <span class="badge ${connected ? "ok" : ""}">
+          ${escapeHtml(
+            connected && serialDeviceStatus
+              ? t("deployUsbConnected", { board: serialDeviceStatus.board, chip: serialDeviceStatus.chip })
+              : webSerialSupported
+                ? t("deployUsbDisconnected")
+                : t("serialUnsupported"),
+          )}
+        </span>
+        ${
+          webSerialSupported
+            ? `<button id="btn-deploy-usb" class="btn-sm ${connected ? "danger" : ""}" type="button" ${deployBusy ? "disabled" : ""}>${escapeHtml(
+                connected ? t("serialDisconnect") : t("serialConnect"),
+              )}</button>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="deploy-field">
+      <label class="deploy-label" for="deploy-target-select">${escapeHtml(t("deployTargetLabel"))}</label>
+      <select id="deploy-target-select" class="deploy-select" ${deployBusy || connected ? "disabled" : ""}>
+        <option value="riscv32-ilp32f" ${deploySelectedTarget === "riscv32-ilp32f" ? "selected" : ""}>${escapeHtml(t("deployTargetRiscv"))}</option>
+        <option value="xtensa" ${deploySelectedTarget === "xtensa" ? "selected" : ""}>${escapeHtml(t("deployTargetXtensa"))}</option>
+      </select>
+    </div>
+
+    <label class="deploy-check">
+      <input id="chk-deploy-autostart" type="checkbox" ${deployAutoStart ? "checked" : ""} ${deployBusy ? "disabled" : ""} />
+      <span>${escapeHtml(t("deployAutoStart"))}</span>
+    </label>
+
+    ${
+      deployStatusText
+        ? `
+      <div class="deploy-status ${deployStatusKind}">
+        <div>${escapeHtml(deployStatusText)}</div>
+        ${
+          deployBusy || deployProgressPct > 0
+            ? `<div class="deploy-progress-track"><div class="deploy-progress-fill" style="width:${deployProgressPct}%"></div></div>`
+            : ""
+        }
+      </div>
+    `
+        : ""
+    }
+
+    <div class="deploy-actions">
+      <button id="btn-deploy-flash" class="btn-primary" type="button" ${deployBusy || !webSerialSupported ? "disabled" : ""}>
+        ${escapeHtml(t("deployBtnFlash"))}
+      </button>
+      <button id="btn-deploy-export" class="btn-sm" type="button" ${deployBusy ? "disabled" : ""}>
+        ${escapeHtml(t("deployBtnExport"))}
+      </button>
+    </div>
+
+    <details class="deploy-packager-details" ${packagerHealth && !packagerHealth.reachable ? "open" : ""}>
+      <summary class="deploy-packager-summary">
+        <span>${escapeHtml(t("deployPackagerLabel"))}</span>
+        ${packagerPill}
+      </summary>
+      <div class="deploy-row" style="margin-top:8px;">
+        <input id="inp-packager-url" class="deploy-input" type="url" value="${escapeHtml(packagerUrlSetting)}" placeholder="${escapeHtml(t("deployPackagerPlaceholder"))}" ${deployBusy ? "disabled" : ""} />
+        <button id="btn-packager-save" class="btn-sm" type="button" ${deployBusy ? "disabled" : ""}>${escapeHtml(t("deployPackagerSave"))}</button>
+        ${
+          showClearCacheBtn
+            ? `<button id="btn-wamrc-clear-cache" class="btn-sm" type="button" ${deployBusy ? "disabled" : ""}>${escapeHtml(t("deployCompilerClearCache"))}</button>`
+            : ""
+        }
+      </div>
+    </details>
+  `;
+
+  deployModalBody.querySelector("#deploy-app-select")?.addEventListener("change", (ev) => {
+    deploySelectedAppId = (ev.target as HTMLSelectElement).value;
+  });
+  deployModalBody.querySelector("#deploy-target-select")?.addEventListener("change", (ev) => {
+    deploySelectedTarget = (ev.target as HTMLSelectElement).value as HardwareAotTarget;
+    void refreshPackagerHealth();
+  });
+  deployModalBody.querySelector("#chk-deploy-autostart")?.addEventListener("change", (ev) => {
+    deployAutoStart = (ev.target as HTMLInputElement).checked;
+  });
+  deployModalBody.querySelector("#btn-deploy-usb")?.addEventListener("click", async () => {
+    if (serialClient.isConnected()) {
+      stopSerialLogStream();
+      await serialClient.disconnect();
+      serialDeviceStatus = null;
+      serialDeviceApps = [];
+      renderDeployModal();
+      return;
+    }
+    try {
+      await connectUsbFromDeploy();
+    } catch (err) {
+      deployStatusKind = "err";
+      deployStatusText = err instanceof Error ? err.message : String(err);
+      showToast(deployStatusText, "err");
+    }
+    renderDeployModal();
+    void refreshPackagerHealth();
+  });
+  deployModalBody.querySelector("#btn-deploy-flash")?.addEventListener("click", () => void runDeployAction("flash"));
+  deployModalBody.querySelector("#btn-deploy-export")?.addEventListener("click", () => void runDeployAction("export"));
+  deployModalBody.querySelector("#btn-packager-save")?.addEventListener("click", () => {
+    const inp = deployModalBody.querySelector("#inp-packager-url") as HTMLInputElement | null;
+    packagerUrlSetting = (inp?.value ?? "").trim().replace(/\/+$/, "");
+    persistSystemSettings(true);
+    void refreshPackagerHealth();
+  });
+  deployModalBody.querySelector("#btn-wamrc-clear-cache")?.addEventListener("click", async () => {
+    await clearWamrcCache();
+    showToast(t("deployCacheCleared"), "info");
+    void refreshPackagerHealth();
+  });
+}
+
+function setDeployModalVisible(visible: boolean): void {
+  if (visible) {
+    deploySelectedAppId =
+      currentCatalogId || (currentAdhocAppBytes ? "__adhoc__" : "") || deploySelectedAppId || catalogItems[0]?.id || "";
+    deploySelectedTarget = serialDeviceStatus
+      ? inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id)
+      : inferAotTargetFromChip(null, currentBoard.id);
+    renderDeployModal();
+    void refreshPackagerHealth();
+  }
+  deployModal.classList.toggle("hidden", !visible);
+}
+
+btnDeploy.onclick = () => setDeployModalVisible(true);
+btnDeployClose.onclick = () => {
+  if (!deployBusy) setDeployModalVisible(false);
+};
+deployModal.onclick = (ev) => {
+  if (ev.target === deployModal && !deployBusy) setDeployModalVisible(false);
+};
+
 function applyHostI18n(rerenderPanels = true): void {
   hostLang = resolveHostLang(localeSelect.value || "en");
   brandLabel.textContent = t("brand");
@@ -369,6 +818,8 @@ function applyHostI18n(rerenderPanels = true): void {
   appSelect.title = t("appsTitle");
   lblOpenApp.title = t("openAppTitle");
   lblOpenAppText.textContent = t("openApp");
+  btnDeploy.textContent = t("deployDevice");
+  btnDeploy.title = t("deployDeviceTitle");
   lblCjkFont.title = t("cjkFontTitle");
   lblCjkFontText.textContent = t("cjkFont");
   localeSelect.title = t("localeTitle");
@@ -399,6 +850,7 @@ function applyHostI18n(rerenderPanels = true): void {
   });
 
   if (!helpModal.classList.contains("hidden")) renderHelpModal();
+  if (!deployModal.classList.contains("hidden")) renderDeployModal();
   if (rerenderPanels) {
     renderAppSelect();
     renderLauncher();
@@ -433,7 +885,9 @@ const presenter = new CanvasPresenter(mainCanvas, overlayCanvas, dimLayer);
 
 function collectSystemSettings(): PersistedSystemSettings {
   return {
-    locale: localeSelect.value || DEFAULT_SYSTEM_SETTINGS.locale,
+    hostUiLang: resolveHostLang(localeSelect.value || "en") === "zh" ? "zh-CN" : "en",
+    locale: deviceLocale || DEFAULT_SYSTEM_SETTINGS.locale,
+    packagerUrl: packagerUrlSetting,
     themeMode: sysuiThemeMode,
     brightness,
     volumePercent,
@@ -829,10 +1283,18 @@ const sysui = new SysUiController(presenter, {
     persistSystemSettings();
   },
   onSetLocale(tag) {
-    localeSelect.value = tag;
+    deviceLocale = tag;
     router.setLocale(tag);
-    applyHostI18n();
     persistSystemSettings(true);
+  },
+  onLanguageSelect(tag) {
+    void languagePackManager.startSelection(tag, languagePackHostContext);
+  },
+  onLanguageConfirm(tag) {
+    void languagePackManager.confirmSelection(tag, languagePackHostContext);
+  },
+  onLanguageCancel() {
+    languagePackManager.cancel();
   },
   onSetTheme(themeMode) {
     sysuiThemeMode = themeMode;
@@ -1250,7 +1712,9 @@ async function restoreHiddenBuiltinApps(): Promise<void> {
 }
 
 function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
-  localeSelect.value = settings.locale;
+  localeSelect.value = settings.hostUiLang;
+  deviceLocale = settings.locale;
+  packagerUrlSetting = settings.packagerUrl;
   sysuiThemeMode = settings.themeMode;
   brightness = settings.brightness;
   volumePercent = settings.volumePercent;
@@ -1263,7 +1727,7 @@ function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
 
   btnMute.classList.toggle("active", mutedState);
   btnMute.textContent = mutedState ? t("unmute") : t("mute");
-  router.setLocale(settings.locale);
+  router.setLocale(deviceLocale);
   router.setVolume(volumePercent, mutedState);
   presenter.setBrightness(brightness, screenOn);
   presenter.setPerfHud({
@@ -1294,7 +1758,7 @@ function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
 
   if (sysui.isReady()) {
     sysui.setTheme(sysuiThemeMode);
-    sysui.setLocale(settings.locale);
+    sysui.setLocale(deviceLocale);
     sysui.setStatusState({
       batteryPercent,
       charging: batteryCharging,
@@ -1308,9 +1772,108 @@ function applySystemSettingsToUi(settings: PersistedSystemSettings): void {
   }
 }
 
+const languagePackHostContext: LanguagePackHostContext = {
+  isWifiEnabled() {
+    return wifiEnabled;
+  },
+  stopRunningAppForLanguage() {
+    if (router.hasActiveWorker() || runningCatalogIndex >= 0 || currentPkg) {
+      router.terminate();
+      router.setPresenterPaused(false);
+      if (runningCatalogIndex >= 0) {
+        sysui.restoreDefaultCover(runningCatalogIndex);
+        sysui.setRunningApp(-1);
+      }
+      runningCatalogIndex = -1;
+      savedSuspendedGuestFrame = null;
+      savedGuestFrameForStatus = null;
+      currentPkg = null;
+      currentCatalogId = null;
+      suspended = false;
+      btnSuspend.textContent = t("suspend");
+      btnSuspend.classList.remove("active");
+      appSelect.value = "";
+    }
+    return true;
+  },
+  setSysUiLanguagePackState(opts) {
+    sysui.setLanguagePackState(opts);
+  },
+  applyLanguagePack(locale, ttfBytes) {
+    const ok = sysui.isReady() ? sysui.applyLanguagePack(locale, ttfBytes) : true;
+    if (!ok) return false;
+    deviceLocale = locale;
+    activeLanguageTtfBytes = ttfBytes;
+    router.setLocale(locale);
+    router.setLanguageFontTtf(ttfBytes);
+    persistSystemSettings(true);
+    return true;
+  },
+  onLog(level, message) {
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: 0,
+      level,
+      source: "host",
+      appId: "",
+      message,
+    });
+    scheduleDevtoolsRender();
+  },
+};
+
+async function applyCustomLanguageFontFile(bytes: Uint8Array, fileName: string): Promise<boolean> {
+  let ttfBytes: Uint8Array;
+  let targetLocale: string | null = null;
+  try {
+    if (isMpxBundle(bytes)) {
+      const parsed = parseLanguagePackBundle(bytes);
+      ttfBytes = parsed.ttfBytes;
+      targetLocale = parsed.languages[0] ?? null;
+    } else if (isStaticTrueTypeFont(bytes)) {
+      ttfBytes = bytes;
+    } else {
+      showToast(t("toastFontInvalid", { name: fileName }), "err");
+      return false;
+    }
+  } catch (err) {
+    showToast(t("toastFontInvalid", { name: `${fileName} (${err instanceof Error ? err.message : String(err)})` }), "err");
+    return false;
+  }
+
+  activeLanguageTtfBytes = ttfBytes;
+  router.setLanguageFontTtf(ttfBytes);
+  if (targetLocale) {
+    deviceLocale = targetLocale;
+    router.setLocale(targetLocale);
+    sysui.applyLanguagePack(targetLocale, ttfBytes);
+    persistSystemSettings(true);
+  } else {
+    sysui.installLanguageTtf(ttfBytes);
+  }
+  logs.push({
+    sequence: logs.length + 1,
+    timestampUs: 0,
+    level: 2,
+    source: "host",
+    appId: "",
+    message: `Loaded custom language font ${fileName} (${ttfBytes.byteLength} B TTF${targetLocale ? `, locale=${targetLocale}` : ""}).`,
+  });
+  showToast(t("toastFontLoaded", { name: fileName }), "ok");
+  scheduleDevtoolsRender();
+  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
+  return true;
+}
+
 async function resetSystemSettingsToDefaults(): Promise<void> {
-  await clearSystemSettings();
+  languagePackManager.cancel();
+  await Promise.all([clearSystemSettings(), clearLanguagePacks()]);
+  activeLanguageTtfBytes = null;
+  router.setLanguageFontTtf(null);
   applySystemSettingsToUi({ ...DEFAULT_SYSTEM_SETTINGS, hiddenBuiltinAppIds: [] });
+  if (sysui.isReady()) {
+    sysui.applyLanguagePack(DEFAULT_SYSTEM_SETTINGS.locale, null);
+  }
   applyHostI18n(false);
   refreshCatalogEverywhere(true);
   renderPeripheralsPanel();
@@ -1321,26 +1884,10 @@ async function resetSystemSettingsToDefaults(): Promise<void> {
     level: 2,
     source: "host",
     appId: "",
-    message: "Reset persisted system settings and restored built-in apps to defaults.",
+    message: "Reset persisted system settings, cleared installed language packs, and restored built-in apps to defaults.",
   });
   showToast(t("toastResetSettings"), "info");
   scheduleDevtoolsRender();
-}
-
-async function ensureDefaultCjkFont(): Promise<void> {
-  if (customFontUploaded) return;
-  if (!defaultCjkFontBytes) {
-    try {
-      const resp = await fetch("./artifacts/fonts/sysui-cjk-subset.ttf");
-      if (!resp.ok) return;
-      defaultCjkFontBytes = new Uint8Array(await resp.arrayBuffer());
-    } catch {
-      return;
-    }
-  }
-  if (customFontUploaded || !defaultCjkFontBytes) return;
-  router.setLanguageFontTtf(defaultCjkFontBytes);
-  sysui.installLanguageTtf(defaultCjkFontBytes);
 }
 
 async function syncBoardSysUi(startInHall: boolean): Promise<void> {
@@ -1359,15 +1906,11 @@ async function syncBoardSysUi(startInHall: boolean): Promise<void> {
       });
       sysui.setWifiEnabled(wifiEnabled, wifiEnabled);
       sysui.setAutoSleep(autoSleepEnabled, autoSleepMinutes);
-      sysui.setLocale(localeSelect.value);
+      sysui.installLanguageTtf(activeLanguageTtfBytes);
+      sysui.setLocale(deviceLocale);
       sysui.setPerfOverlay(perfOverlayEnabled);
       sysui.setRunningApp(runningCatalogIndex);
       sysui.activate(startInHall);
-      if (defaultCjkFontBytes && !customFontUploaded) {
-        sysui.installLanguageTtf(defaultCjkFontBytes);
-      } else {
-        void ensureDefaultCjkFont();
-      }
       presenter.setPerfHud({ visible: perfOverlayEnabled && !startInHall, themeMode: sysuiThemeMode });
       setLauncherVisible(false);
       if (startInHall && !router.hasActiveWorker()) {
@@ -2458,8 +3001,14 @@ async function captureSerialScreen(): Promise<void> {
 async function pushMpkToSerialDevice(file: File): Promise<void> {
   if (!serialClient.isConnected() || serialBusy) return;
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const rawStem = file.name.replace(/\.(mpk|bin|mpxsim)$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "app";
-  const appId = rawStem.includes(".") ? rawStem : `micropixel.${rawStem}`;
+  let appId: string;
+  if (isMpxBundle(bytes)) {
+    const parsed = parseAppBundleHeader(bytes);
+    appId = parsed.appId;
+  } else {
+    const rawStem = file.name.replace(/\.(bundle\.bin|mpk|bin|mpxsim)$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_") || "app";
+    appId = rawStem.includes(".") ? rawStem : `micropixel.${rawStem}`;
+  }
   serialBusy = true;
   serialInstallStatus = t("serialInstalling", { name: file.name, pct: 0 });
   if (!devtoolsCollapsed && activeTab === "serial") renderDevtools();
@@ -2570,7 +3119,8 @@ function renderDevtools(): void {
       const report = {
         exportedAt: new Date().toISOString(),
         board: currentBoard.id,
-        locale: localeSelect.value,
+        hostUiLang: localeSelect.value,
+        deviceLocale,
         executionMode: router.getExecutionMode(),
         snapshot: latestSnapshot,
         perfHistory: perfHistory.slice(-60),
@@ -2660,7 +3210,7 @@ function renderDevtools(): void {
           <button id="btn-serial-logs" class="btn-sm ${serialLogPolling ? "active" : ""}" type="button">${escapeHtml(serialLogPolling ? t("serialStopLogs") : t("serialStreamLogs"))}</button>
           <label class="btn-sm" style="cursor:pointer;">
             ${escapeHtml(t("serialPushMpk"))}
-            <input id="file-serial-mpk" type="file" accept=".mpk" hidden />
+            <input id="file-serial-mpk" type="file" accept=".bundle.bin,.mpk,.bin" hidden />
           </label>
           <button id="btn-serial-reboot" class="btn-sm danger" type="button" ${serialBusy ? "disabled" : ""}>${escapeHtml(t("serialReboot"))}</button>
         `
@@ -2881,17 +3431,16 @@ async function loadAndRunUrl(
   if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
   const pkg = loadAppBuffer(bytes, label);
+  if (!catalogId) {
+    currentAdhocAppBytes = { appId: pkg.appId, title: pkg.title, version: pkg.version, bytes };
+  }
   await launchLoadedPackage(pkg, catalogId, catalogIndex);
 }
 
 async function launchCatalogItem(item: AppCatalogEntry, preloadedPkg?: LoadedAppPackage): Promise<void> {
   const hint = item.packageUrl ?? item.appId;
   const needsImu = hint.includes("gravity-balls") || hint.includes("tilt");
-  const isFontBench = hint.includes("font-benchmark");
-  const needsClaw4 =
-    (needsImu && !currentBoard.peripherals.imu) ||
-    (isFontBench && currentBoard.display && currentBoard.display.width === 800 && currentBoard.display.height === 1280);
-  if (needsClaw4) {
+  if (needsImu && !currentBoard.peripherals.imu) {
     currentBoard = getBoardProfile("metalio-claw4");
     boardSelect.value = currentBoard.id;
     router.setBoard(currentBoard);
@@ -2904,7 +3453,7 @@ async function launchCatalogItem(item: AppCatalogEntry, preloadedPkg?: LoadedApp
       level: 2,
       source: "host",
       appId: "",
-      message: `${item.title} requires ${needsImu ? "IMU" : "a supported display profile"}; auto-switched board to ${currentBoard.name}.`,
+      message: `${item.title} requires IMU; auto-switched board to ${currentBoard.name}.`,
     });
     scheduleDevtoolsRender();
   }
@@ -3025,20 +3574,17 @@ fileApp.onchange = async () => {
 
 fileFont.onchange = async () => {
   const f = fileFont.files?.[0];
+  fileFont.value = "";
   if (!f) return;
   const fontBytes = new Uint8Array(await f.arrayBuffer());
-  customFontUploaded = true;
-  router.setLanguageFontTtf(fontBytes);
-  sysui.installLanguageTtf(fontBytes);
-  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
+  await applyCustomLanguageFontFile(fontBytes, f.name);
 };
 
-localeSelect.onchange = async () => {
-  router.setLocale(localeSelect.value);
-  sysui.setLocale(localeSelect.value);
+// Top-bar selector controls ONLY the outer simulator workspace UI language.
+// Device internal system locale & Noto language packs are managed inside Settings > Language, matching real hardware.
+localeSelect.onchange = () => {
   applyHostI18n();
   persistSystemSettings(true);
-  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
 };
 
 btnSuspend.onclick = () => {
@@ -3183,6 +3729,11 @@ window.addEventListener("keydown", (ev) => {
     setHelpModalVisible(helpModal.classList.contains("hidden"));
     return;
   }
+  if (ev.key === "Escape" && !deployModal.classList.contains("hidden")) {
+    ev.preventDefault();
+    if (!deployBusy) setDeployModalVisible(false);
+    return;
+  }
   if (ev.key === "Escape" && !helpModal.classList.contains("hidden")) {
     ev.preventDefault();
     setHelpModalVisible(false);
@@ -3220,11 +3771,14 @@ stage.ondrop = async (ev) => {
   const file = ev.dataTransfer?.files?.[0];
   if (!file) return;
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (file.name.endsWith(".ttf") || file.name.endsWith(".cbin")) {
-    customFontUploaded = true;
-    router.setLanguageFontTtf(bytes);
-    sysui.installLanguageTtf(bytes);
-    if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
+  if (
+    file.name.endsWith(".ttf") ||
+    file.name.endsWith(".bundle.bin") ||
+    file.name.endsWith(".cbin") ||
+    isMpxBundle(bytes) ||
+    isStaticTrueTypeFont(bytes)
+  ) {
+    await applyCustomLanguageFontFile(bytes, file.name);
     return;
   }
   try {
@@ -3254,10 +3808,29 @@ if (typeof ResizeObserver !== "undefined") {
 async function init(): Promise<void> {
   // Restore persisted system settings and user-installed apps from IndexedDB before first render
   const [savedSettings, savedUserApps] = await Promise.all([loadSystemSettings(), listInstalledApps()]);
+  const urlUiLang = params.get("uiLang");
   const urlLocale = params.get("locale");
+  const restoredHostUiLang: "en" | "zh-CN" =
+    urlUiLang && urlUiLang.toLowerCase().startsWith("zh")
+      ? "zh-CN"
+      : urlUiLang === "en"
+        ? "en"
+        : savedSettings.hostUiLang;
+
+  // Restore installed device language pack from virtual NOR (IndexedDB), matching firmware LanguagePacks::Restore().
+  const validLocales = ["en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"];
+  const restoredPack =
+    urlLocale && validLocales.includes(urlLocale)
+      ? await languagePackManager.ensureLocaleInstalledForUrl(urlLocale)
+      : await languagePackManager.restoreSavedLocale(savedSettings.locale);
+
+  activeLanguageTtfBytes = restoredPack.ttfBytes;
+  router.setLanguageFontTtf(activeLanguageTtfBytes);
+
   const initialSettings: PersistedSystemSettings = {
     ...savedSettings,
-    locale: urlLocale && ["en", "zh-CN", "zh-TW", "ja-JP", "ko-KR"].includes(urlLocale) ? urlLocale : savedSettings.locale,
+    hostUiLang: restoredHostUiLang,
+    locale: restoredPack.locale,
   };
   installedUserApps = savedUserApps;
   applySystemSettingsToUi(initialSettings);
@@ -3303,7 +3876,6 @@ async function init(): Promise<void> {
   }, 1000);
 
   // Activate real LVGL 9.6 D1001 System UI (App Hall, Settings, Control Center) when on reTerminal D1001
-  await ensureDefaultCjkFont();
   await syncBoardSysUi(!initialAppMatch && !appUrl);
 
   if (initialAppMatch) {
@@ -3329,7 +3901,9 @@ async function init(): Promise<void> {
       };
       if (sess.hasFontPack && sess.fontPackUrl) {
         const fontResp = await fetch(sess.fontPackUrl);
-        if (fontResp.ok) router.setLanguageFontTtf(new Uint8Array(await fontResp.arrayBuffer()));
+        if (fontResp.ok) {
+          await applyCustomLanguageFontFile(new Uint8Array(await fontResp.arrayBuffer()), "sim-bridge-font-pack");
+        }
       }
       if (sess.hasLocalApp && sess.localAppUrl && !appUrl) {
         await loadAndRunUrl(sess.localAppUrl, "local-app.mpxsim");

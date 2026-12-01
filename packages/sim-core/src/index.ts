@@ -14,4 +14,6 @@ export * from "./services/audio.js";
 export * from "./control/log-ring.js";
 export * from "./control/diagnostics.js";
 export * from "./control/package-loader.js";
+export * from "./control/language-pack-bundle.js";
+export * from "./control/bundle-packager.js";
 export * from "./control/scenario.js";

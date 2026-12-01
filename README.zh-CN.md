@@ -16,7 +16,7 @@
 - **真机同源 LVGL 9.6 D1001 系统 UI**：`artifacts/micropixel-sysui.wasm` 直接编译自 MicroPixel `portrait_800x1280` 的真实 `SquareSystemUi`（3 列应用大厅、顶部下拉控制中心、系统设置、3 套主题、5 语言切换，以及底部上滑/Home 挂起返回大厅——保留实时画面缩略图与零状态丢失秒级恢复）。
 - **同源渲染与音频内核**：`artifacts/micropixel-core.wasm` 由 MicroPixel 真机零 ESP 依赖 C++23 源码直接编译，完整复用 `GuestScene`、`AppSurfaceCompositor`、`SoftwarePixelCompositor`、全部 10 种 DirectSurface `raster_kernels`、字体光栅化与 4 波形 `AudioMixer`。
 - **D1001 外设仿真与调试工具**：内置 LSM6DS3TR-C 6 轴 IMU 二维倾角交互面板（含 8 字形轨迹与 CSV/JSON 轨迹回放）、Suspend/Resume（冻结单调时钟）、虚拟 GPIO/电池/震动马达/游戏手柄、PNG 截图、60 FPS 录屏、IndexedDB 私有 KV 持久化（严格复现 `runtime_nvs` 配额）及按需采样的 DevTools。
-- **确定性无头测试**：通过 `@micropixel/cli-headless` 在 Node.js 中执行确定性场景剧本与 11 个内置应用的 SHA-256 黄金帧回归校验。
+- **确定性无头测试**：通过 `@micropixel/cli-headless` 在 Node.js 中执行确定性场景剧本与 9 个内置应用的 SHA-256 黄金帧回归校验。
 
 ## 支持板型
 
@@ -35,7 +35,7 @@
 
 ## 使用方式
 
-打开 [在线模拟器](https://wkstr.github.io/micropixel-web-sim/)，在顶栏 **Built-in Apps** 中可直接体验 11 个内置示例应用（`blocks`、`snake`、`jump-jump`、`maze-evil`、`tomb-explorer`、`gravity-balls`、`tilt`、`sdk-demo`、`chinese-demo`、`font-benchmark`、`polygon-benchmark`），也可以将本地 `.wasm`、`.mpxsim` 或中文字体 `.ttf` / `.cbin` 直接拖入窗口运行。
+打开 [在线模拟器](https://wkstr.github.io/micropixel-web-sim/)，在顶栏 **Built-in Apps** 中可直接体验 9 个内置示例应用（`blocks`、`snake`、`jump-jump`、`maze-evil`、`tomb-explorer`、`gravity-balls`、`tilt`、`sdk-demo`、`chinese-demo`），可在设备内 **设置 → 语言** 中按真机同款流程下载并安装官方 Noto `MPXBNDL` 语言包，也可以将本地 `.wasm`、`.mpxsim` 或 `.bundle.bin` / `.ttf` 语言包直接拖入窗口运行。
 
 ### 键盘快捷键
 
@@ -76,13 +76,13 @@ pnpm run dev
 
 ```bash
 pnpm run test                              # Vitest 单元测试（@micropixel/sim-core）
-pnpm run test:apps                         # 11 个内置应用无头冒烟测试
+pnpm run test:apps                         # 9 个内置应用无头冒烟测试
 python3 -m unittest tests/test_web_sim.py  # 打包与本地 COOP/COEP 服务桥单测
 ```
 
 ## 同步上游 MicroPixel 更新
 
-本仓库已内置预编译的 `artifacts/micropixel-core.wasm` 和 11 个 `.mpxsim` 应用包，因此日常前端构建、CI 与静态部署均无需安装 WASI-SDK 或 ESP-IDF。
+本仓库已内置预编译的 `artifacts/micropixel-core.wasm`、官方 Noto 语言包与 9 个 `.mpxsim` 应用包，因此日常前端构建、CI 与静态部署均无需安装 WASI-SDK 或 ESP-IDF。
 
 当上游 `micropixel` 仓库更新 ABI、板型配置、渲染/音频内核或示例应用时，可在本地（需安装 WASI-SDK）一键同步：
 
@@ -104,7 +104,7 @@ pnpm run test:conformance
 ├── apps/web/                 # 浏览器前端（Vite、Web Worker、AudioWorklet、板型皮肤）
 ├── packages/sim-core/        # 同构 ABI 2.0 宿主运行时（浏览器 + Node.js 共享）
 ├── packages/cli-headless/    # Node.js 确定性场景与一致性测试运行器
-├── artifacts/                # 预编译的 micropixel-core.wasm、micropixel-sysui.wasm 与 11 个内置 .mpxsim
+├── artifacts/                # 预编译的 micropixel-core.wasm、micropixel-sysui.wasm、官方 Noto 语言包与 9 个内置 .mpxsim
 ├── core/                     # C++23 core_exports.cpp、垫片头与 WASI-SDK 构建脚本
 ├── sysui/                    # D1001 LVGL 9.6 SquareSystemUi WASI-SDK 垫片与构建脚本
 ├── scripts/                  # 上游同步脚本与 ABI/板型配置生成器

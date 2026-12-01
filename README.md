@@ -16,7 +16,7 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 - **Real LVGL 9.6 D1001 System UI**: `artifacts/micropixel-sysui.wasm` runs MicroPixel's actual `portrait_800x1280` `SquareSystemUi` (3-column App Hall, pull-down Control Center, System Settings, 3 themes, 5-locale i18n, and Suspend-to-Hall with live frozen app thumbnails and instant resume).
 - **Pixel- and sample-accurate core**: Uses `artifacts/micropixel-core.wasm` compiled directly from MicroPixel's C++23 `GuestScene`, `AppSurfaceCompositor`, `SoftwarePixelCompositor`, all 10 DirectSurface `raster_kernels`, font rasterizer, and 4-waveform `AudioMixer`.
 - **D1001 hardware fidelity & virtual peripherals**: Interactive LSM6DS3TR-C 6-axis IMU tilt pad (plus Figure-8 preset and CSV/JSON trajectory playback), Suspend/Resume with frozen monotonic clock, GPIO/Battery/Haptics/Gamepad controls, PNG screenshot, 60 FPS video recording, IndexedDB KV persistence (`runtime_nvs` quotas), and an on-demand DevTools drawer (Console, ABI Trace, FPS/dirty-rect heatmap, Quotas).
-- **Deterministic headless CI**: Run scripted scenarios and SHA-256 golden-frame checks for all 11 built-in apps in Node.js via `@micropixel/cli-headless`.
+- **Deterministic headless CI**: Run scripted scenarios and SHA-256 golden-frame checks for all 9 built-in apps in Node.js via `@micropixel/cli-headless`.
 
 ## Supported Boards
 
@@ -35,7 +35,7 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 
 ## Usage
 
-Open the [live simulator](https://wkstr.github.io/micropixel-web-sim/) and pick any of the 11 prebuilt apps from **Built-in Apps** (`blocks`, `snake`, `jump-jump`, `maze-evil`, `tomb-explorer`, `gravity-balls`, `tilt`, `sdk-demo`, `chinese-demo`, `font-benchmark`, `polygon-benchmark`), or drag and drop a local `.wasm`, `.mpxsim`, or CJK `.ttf` / `.cbin` font file onto the stage.
+Open the [live simulator](https://wkstr.github.io/micropixel-web-sim/) and pick any of the 9 prebuilt apps from **Built-in Apps** (`blocks`, `snake`, `jump-jump`, `maze-evil`, `tomb-explorer`, `gravity-balls`, `tilt`, `sdk-demo`, `chinese-demo`), switch device languages via **Settings → Language** (which downloads and installs the real official Noto `MPXBNDL` component language packs into persistent storage, matching hardware), or drag and drop a local `.wasm`, `.mpxsim`, or `.bundle.bin` / `.ttf` font pack onto the stage.
 
 ### Keyboard Controls
 
@@ -76,7 +76,7 @@ pnpm run dev
 
 ```bash
 pnpm run test                              # Vitest unit tests (@micropixel/sim-core)
-pnpm run test:apps                         # Headless smoke tests for all 11 built-in apps
+pnpm run test:apps                         # Headless smoke tests for all 9 built-in apps
 python3 -m unittest tests/test_web_sim.py  # Packaging & local COOP/COEP bridge tests
 ```
 
@@ -104,7 +104,7 @@ pnpm run test:conformance
 ├── apps/web/                 # Browser SPA (Vite, Web Worker, AudioWorklet, board skins)
 ├── packages/sim-core/        # Isomorphic ABI 2.0 host runtime (Browser + Node.js)
 ├── packages/cli-headless/    # Deterministic Node.js scenario & conformance runner
-├── artifacts/                # Prebuilt micropixel-core.wasm, micropixel-sysui.wasm, and 11 .mpxsim apps
+├── artifacts/                # Prebuilt micropixel-core.wasm, micropixel-sysui.wasm, official Noto language packs, and 9 .mpxsim apps
 ├── core/                     # C++23 core_exports.cpp, shims, and WASI-SDK build scripts
 ├── sysui/                    # D1001 LVGL 9.6 SquareSystemUi WASI-SDK shims & reactor build script
 ├── scripts/                  # Upstream sync & ABI/board profile generators
