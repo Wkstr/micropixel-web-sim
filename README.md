@@ -72,6 +72,39 @@ For frontend hot module replacement:
 pnpm run dev
 ```
 
+## AI Vibe Coding (Claude Code / Cursor / Codex / Antigravity)
+
+Connect local AI coding agents directly to the simulator for a hardware-free loop (**prompt → incremental `.mpxsim` build & browser auto hot-reload → inline screenshot & interaction self-check → one-click browser Web Serial flashing**), with no local `wamrc` required:
+
+1. **Register the zero-dependency Stdio MCP Server** (`server/vibe_mcp.py`):
+   - **Claude Code**:
+     ```bash
+     claude mcp add micropixel-sim -- python3 /abs/path/to/micropixel-web-sim/server/vibe_mcp.py
+     ```
+   - **Cursor** (`.cursor/mcp.json`) / **Antigravity** (`mcp_config.json`):
+     ```json
+     {
+       "mcpServers": {
+         "micropixel-sim": {
+           "command": "python3",
+           "args": ["/abs/path/to/micropixel-web-sim/server/vibe_mcp.py"]
+         }
+       }
+     }
+     ```
+   - **Codex** (`~/.codex/config.toml`):
+     ```toml
+     [mcp_servers.micropixel-sim]
+     command = "python3"
+     args = ["/abs/path/to/micropixel-web-sim/server/vibe_mcp.py"]
+     ```
+2. **Load the Skill**: Install [skills/micropixel-vibe-coding/SKILL.md](skills/micropixel-vibe-coding/SKILL.md) into your AI tool's skills folder.
+3. **Manual Watch Mode (optional)**:
+   ```bash
+   python3 server/sim_bridge.py --project /path/to/my-app --watch --open
+   ```
+   When happy with the preview, click **Deploy** in the simulator toolbar to lazily load `wamrc-riscv32.wasm` in-browser (cached in Cache Storage) and flash directly over Web Serial to RISC-V hardware (D1001 / Claw4 / Tab5 / P4C5 / Mosaico).
+
 ### Tests
 
 ```bash

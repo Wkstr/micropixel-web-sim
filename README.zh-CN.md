@@ -72,6 +72,39 @@ pnpm run serve
 pnpm run dev
 ```
 
+## AI Vibe Coding（Claude Code / Cursor / Codex / Antigravity）
+
+支持让本地 AI 编程工具直接驱动模拟器完成 **「一句话生成 → 增量编译与浏览器自动热重载 → AI 截屏自检与交互修 Bug → 网页一键刷真机」**，开发阶段无需实体开发板，也不需要本地安装 `wamrc`：
+
+1. **接入内置零依赖 Stdio MCP Server**（`server/vibe_mcp.py`）：
+   - **Claude Code**：
+     ```bash
+     claude mcp add micropixel-sim -- python3 /绝对路径/micropixel-web-sim/server/vibe_mcp.py
+     ```
+   - **Cursor**（`.cursor/mcp.json`）/ **Antigravity**（`mcp_config.json`）：
+     ```json
+     {
+       "mcpServers": {
+         "micropixel-sim": {
+           "command": "python3",
+           "args": ["/绝对路径/micropixel-web-sim/server/vibe_mcp.py"]
+         }
+       }
+     }
+     ```
+   - **Codex**（`~/.codex/config.toml`）：
+     ```toml
+     [mcp_servers.micropixel-sim]
+     command = "python3"
+     args = ["/绝对路径/micropixel-web-sim/server/vibe_mcp.py"]
+     ```
+2. **加载 Skill**：将 [skills/micropixel-vibe-coding/SKILL.md](skills/micropixel-vibe-coding/SKILL.md) 放入对应 AI 工具的 skills 目录。
+3. **手动监听模式（可选）**：也可以直接监听某个本地项目并自动打开浏览器：
+   ```bash
+   python3 server/sim_bridge.py --project /path/to/my-app --watch --open
+   ```
+   预览满意后，点击浏览器顶栏 **部署到真机**，页面将按需懒加载纯浏览器 `wamrc-riscv32.wasm`（支持 Cache Storage 离线缓存）并经 Web Serial 直接刷入 RISC-V 开发板（D1001 / Claw4 / Tab5 / P4C5 / Mosaico）。
+
 ### 运行测试
 
 ```bash

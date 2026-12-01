@@ -9,6 +9,8 @@
     "dev": "pnpm --filter @micropixel/sim-core build && pnpm --filter @micropixel/web-sim-app dev",
     "preview": "pnpm --filter @micropixel/web-sim-app preview",
     "serve": "python3 server/sim_bridge.py",
+    "vibe": "python3 server/sim_bridge.py --watch --open",
+    "mcp": "python3 server/vibe_mcp.py",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:apps": "pnpm --filter @micropixel/cli-headless run test:apps",

@@ -3890,98 +3890,224 @@ async function init(): Promise<void> {
   if (isLocalHost) {
     try {
       const sessResp = await fetch("/api/sim/session.json");
-    if (sessResp.ok) {
-      const sess = (await sessResp.json()) as {
-        board?: string;
-        hasLocalApp?: boolean;
-        localAppUrl?: string | null;
-        hasFontPack?: boolean;
-        fontPackUrl?: string | null;
-        reloadToken?: number;
-      };
-      if (sess.hasFontPack && sess.fontPackUrl) {
-        const fontResp = await fetch(sess.fontPackUrl);
-        if (fontResp.ok) {
-          await applyCustomLanguageFontFile(new Uint8Array(await fontResp.arrayBuffer()), "sim-bridge-font-pack");
+      if (sessResp.ok) {
+        const sess = (await sessResp.json()) as {
+          board?: string;
+          hasLocalApp?: boolean;
+          localAppUrl?: string | null;
+          hasFontPack?: boolean;
+          fontPackUrl?: string | null;
+          reloadToken?: number;
+          buildState?: { status?: string; updatedAt?: number; error?: string | null; appId?: string | null; buildMs?: number };
+        };
+        if (sess.hasFontPack && sess.fontPackUrl) {
+          const fontResp = await fetch(sess.fontPackUrl);
+          if (fontResp.ok) {
+            await applyCustomLanguageFontFile(new Uint8Array(await fontResp.arrayBuffer()), "sim-bridge-font-pack");
+          }
         }
-      }
-      if (sess.hasLocalApp && sess.localAppUrl && !appUrl) {
-        await loadAndRunUrl(sess.localAppUrl, "local-app.mpxsim");
-      }
-      let lastReloadToken = sess.reloadToken ?? 1;
-      let lastSentLogSeq = 0;
-      window.setInterval(async () => {
-        try {
-          const newLogs = logs.filter((e) => e.sequence > lastSentLogSeq);
-          if (newLogs.length > 0) lastSentLogSeq = newLogs[newLogs.length - 1].sequence;
-          await fetch("/api/sim/bridge/telemetry", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ snapshot: latestSnapshot, logs: newLogs }),
-          });
-          const pollResp = await fetch("/api/sim/bridge/poll");
-          if (!pollResp.ok) return;
-          const pollData = (await pollResp.json()) as {
-            commands?: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
-            reloadToken?: number;
+        if (sess.hasLocalApp && sess.localAppUrl && !appUrl) {
+          await loadAndRunUrl(`${sess.localAppUrl}?t=${sess.reloadToken ?? 1}`, "local-app.mpxsim");
+        }
+        let lastReloadToken = sess.reloadToken ?? 1;
+        let lastBuildUpdatedAt = sess.buildState?.updatedAt ?? 0;
+        let lastSentLogSeq = 0;
+        let bridgePollBusy = false;
+
+        const sleepMs = (ms: number) => new Promise<void>((r) => window.setTimeout(r, Math.max(0, Math.min(ms, 10_000))));
+
+        const keyCodeFromName = (raw: string): number => {
+          const codeMap: Record<string, number> = {
+            up: KeyCode.MICROPIXEL_KEY_UP,
+            down: KeyCode.MICROPIXEL_KEY_DOWN,
+            left: KeyCode.MICROPIXEL_KEY_LEFT,
+            right: KeyCode.MICROPIXEL_KEY_RIGHT,
+            confirm: KeyCode.MICROPIXEL_KEY_CONFIRM,
+            enter: KeyCode.MICROPIXEL_KEY_CONFIRM,
+            back: KeyCode.MICROPIXEL_KEY_BACK,
+            menu: KeyCode.MICROPIXEL_KEY_MENU,
+            south: KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH,
+            east: KeyCode.MICROPIXEL_KEY_GAMEPAD_EAST,
+            west: KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST,
+            north: KeyCode.MICROPIXEL_KEY_GAMEPAD_NORTH,
           };
-          if (pollData.reloadToken && pollData.reloadToken !== lastReloadToken && sess.localAppUrl) {
-            lastReloadToken = pollData.reloadToken;
-            await loadAndRunUrl(sess.localAppUrl, "local-app.mpxsim");
-          }
-          for (const cmd of pollData.commands ?? []) {
-            if (cmd.type === "screenshot") {
-              const shot = await presenter.capturePngWithHash();
-              const buf = new Uint8Array(await shot.blob.arrayBuffer());
-              let bin = "";
-              for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-              await fetch("/api/sim/bridge/telemetry", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  screenshotPngBase64: btoa(bin),
-                  width: shot.width,
-                  height: shot.height,
-                }),
-              });
-              await fetch("/api/sim/bridge/respond", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: cmd.id, result: { ok: true, width: shot.width, height: shot.height, sha256: shot.sha256 } }),
-              });
-            } else if (cmd.type === "input") {
-              const ops = (cmd.payload.operations as Array<Record<string, unknown>>) ?? [];
-              for (const op of ops) {
-                if (op.type === "touch") {
-                  const p = op.phase === "down" ? 1 : op.phase === "move" ? 2 : op.phase === "up" ? 3 : 4;
-                  router.injectTouch(p, Number(op.id ?? 0), Number(op.x ?? 0), Number(op.y ?? 0), Number(op.pressurePerMille ?? 0));
-                } else if (op.type === "key") {
-                  const phase = op.phase === "down" ? 1 : op.phase === "repeat" ? 2 : op.phase === "up" ? 3 : 4;
-                  const codeMap: Record<string, number> = {
-                    up: KeyCode.MICROPIXEL_KEY_UP,
-                    down: KeyCode.MICROPIXEL_KEY_DOWN,
-                    left: KeyCode.MICROPIXEL_KEY_LEFT,
-                    right: KeyCode.MICROPIXEL_KEY_RIGHT,
-                    confirm: KeyCode.MICROPIXEL_KEY_CONFIRM,
-                    back: KeyCode.MICROPIXEL_KEY_BACK,
-                    menu: KeyCode.MICROPIXEL_KEY_MENU,
-                  };
-                  const code = codeMap[String(op.code ?? "confirm").toLowerCase()] ?? KeyCode.MICROPIXEL_KEY_CONFIRM;
-                  router.injectKey(code, phase, Number(op.repeatCount ?? 0));
-                }
-              }
-              await fetch("/api/sim/bridge/respond", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: cmd.id, result: { ok: true, count: ops.length } }),
-              });
+          return codeMap[raw.toLowerCase()] ?? KeyCode.MICROPIXEL_KEY_CONFIRM;
+        };
+
+        window.setInterval(async () => {
+          if (bridgePollBusy) return;
+          bridgePollBusy = true;
+          try {
+            const newLogs = logs.filter((e) => e.sequence > lastSentLogSeq);
+            if (newLogs.length > 0) lastSentLogSeq = newLogs[newLogs.length - 1].sequence;
+            await fetch("/api/sim/bridge/telemetry", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ snapshot: latestSnapshot, logs: newLogs }),
+            });
+            const pollResp = await fetch("/api/sim/bridge/poll");
+            if (!pollResp.ok) return;
+            const pollData = (await pollResp.json()) as {
+              commands?: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
+              reloadToken?: number;
+              hasLocalApp?: boolean;
+              localAppUrl?: string | null;
+              buildState?: { status?: string; updatedAt?: number; error?: string | null; appId?: string | null; title?: string | null; buildMs?: number };
+            };
+
+            // Notify build errors cleanly without breaking the running frame
+            const bs = pollData.buildState;
+            if (bs && bs.status === "error" && bs.updatedAt && bs.updatedAt !== lastBuildUpdatedAt) {
+              lastBuildUpdatedAt = bs.updatedAt;
+              const firstLine = (bs.error || "Build failed").split("\n").find((l) => l.trim().length > 0) || "Build failed";
+              showToast(`Build error: ${firstLine.slice(0, 120)}`, "err");
+            } else if (bs && bs.updatedAt) {
+              lastBuildUpdatedAt = bs.updatedAt;
             }
+
+            // Dynamic hot-reload whenever a new local .mpxsim is built (even if simulator booted before project existed)
+            if (pollData.hasLocalApp && pollData.localAppUrl && pollData.reloadToken && pollData.reloadToken !== lastReloadToken) {
+              lastReloadToken = pollData.reloadToken;
+              await loadAndRunUrl(`${pollData.localAppUrl}?t=${pollData.reloadToken}`, "local-app.mpxsim");
+              const msNote = bs?.buildMs ? ` (${bs.buildMs}ms)` : "";
+              showToast(`Hot-reloaded ${currentPkg?.title || "local app"}${msNote}`, "ok");
+            }
+
+            for (const cmd of pollData.commands ?? []) {
+              if (cmd.type === "screenshot") {
+                const shot = await presenter.capturePngWithHash();
+                const buf = new Uint8Array(await shot.blob.arrayBuffer());
+                let bin = "";
+                for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+                await fetch("/api/sim/bridge/telemetry", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    screenshotPngBase64: btoa(bin),
+                    width: shot.width,
+                    height: shot.height,
+                  }),
+                });
+                await fetch("/api/sim/bridge/respond", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: cmd.id, result: { ok: true, width: shot.width, height: shot.height, sha256: shot.sha256 } }),
+                });
+              } else if (cmd.type === "set_board") {
+                const requestedBoard = String(cmd.payload.board ?? "").trim();
+                try {
+                  currentBoard = getBoardProfile(requestedBoard);
+                  boardSelect.value = currentBoard.id;
+                  router.setBoard(currentBoard);
+                  await renderBoardShell();
+                  renderPeripheralsPanel();
+                  syncUrlParams();
+                  if (currentPkg) {
+                    await syncBoardSysUi(false);
+                    setLauncherVisible(false);
+                    router.setPresenterPaused(false);
+                    await router.launchApp(currentPkg);
+                  } else {
+                    await syncBoardSysUi(true);
+                  }
+                  await fetch("/api/sim/bridge/respond", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      id: cmd.id,
+                      result: {
+                        ok: true,
+                        board: currentBoard.id,
+                        width: currentBoard.display?.width ?? 0,
+                        height: currentBoard.display?.height ?? 0,
+                      },
+                    }),
+                  });
+                } catch (err) {
+                  await fetch("/api/sim/bridge/respond", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id: cmd.id, result: { ok: false, error: err instanceof Error ? err.message : String(err) } }),
+                  });
+                }
+              } else if (cmd.type === "input") {
+                const ops = (cmd.payload.operations as Array<Record<string, unknown>>) ?? [];
+                for (const op of ops) {
+                  const kind = String(op.type ?? "").toLowerCase();
+                  if (kind === "wait") {
+                    await sleepMs(Number(op.ms ?? op.durationMs ?? 100));
+                  } else if (kind === "tap") {
+                    const x = Number(op.x ?? 0);
+                    const y = Number(op.y ?? 0);
+                    const id = Number(op.id ?? 0);
+                    const holdMs = Math.max(40, Number(op.holdMs ?? 85));
+                    router.injectTouch(1, id, x, y, Number(op.pressurePerMille ?? 0));
+                    await sleepMs(holdMs);
+                    router.injectTouch(3, id, x, y, 0);
+                    await sleepMs(40);
+                  } else if (kind === "swipe") {
+                    const x1 = Number(op.x1 ?? op.fromX ?? 0);
+                    const y1 = Number(op.y1 ?? op.fromY ?? 0);
+                    const x2 = Number(op.x2 ?? op.toX ?? 0);
+                    const y2 = Number(op.y2 ?? op.toY ?? 0);
+                    const id = Number(op.id ?? 0);
+                    const steps = Math.max(2, Math.min(30, Number(op.steps ?? 8)));
+                    const stepMs = Math.max(12, Math.round(Number(op.durationMs ?? 240) / steps));
+                    router.injectTouch(1, id, x1, y1, 0);
+                    await sleepMs(stepMs);
+                    for (let s = 1; s <= steps; s++) {
+                      const ratio = s / steps;
+                      router.injectTouch(2, id, Math.round(x1 + (x2 - x1) * ratio), Math.round(y1 + (y2 - y1) * ratio), 0);
+                      await sleepMs(stepMs);
+                    }
+                    router.injectTouch(3, id, x2, y2, 0);
+                    await sleepMs(40);
+                  } else if (kind === "touch") {
+                    const p = op.phase === "down" ? 1 : op.phase === "move" ? 2 : op.phase === "up" ? 3 : 4;
+                    router.injectTouch(p, Number(op.id ?? 0), Number(op.x ?? 0), Number(op.y ?? 0), Number(op.pressurePerMille ?? 0));
+                    if (op.delayMs) await sleepMs(Number(op.delayMs));
+                  } else if (kind === "key") {
+                    const code = keyCodeFromName(String(op.code ?? "confirm"));
+                    const phaseStr = String(op.phase ?? "press").toLowerCase();
+                    if (phaseStr === "press") {
+                      router.injectKey(code, 1, 0);
+                      await sleepMs(Math.max(40, Number(op.holdMs ?? 85)));
+                      router.injectKey(code, 3, 0);
+                      await sleepMs(40);
+                    } else {
+                      const phase = phaseStr === "down" ? 1 : phaseStr === "repeat" ? 2 : phaseStr === "up" ? 3 : 4;
+                      router.injectKey(code, phase, Number(op.repeatCount ?? 0));
+                      if (op.delayMs) await sleepMs(Number(op.delayMs));
+                    }
+                  } else if (kind === "imu") {
+                    const ax = Number(op.ax ?? 0);
+                    const ay = Number(op.ay ?? 0);
+                    const az = Number(op.az ?? 9.81);
+                    router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [ax, ay, az, 0] });
+                    if (op.gx !== undefined || op.gy !== undefined || op.gz !== undefined) {
+                      router.sendCmd({
+                        type: "sensor",
+                        kind: SensorKind.MICROPIXEL_SENSOR_ANGULAR_VELOCITY,
+                        values: [Number(op.gx ?? 0), Number(op.gy ?? 0), Number(op.gz ?? 0), 0],
+                      });
+                    }
+                    if (op.delayMs) await sleepMs(Number(op.delayMs));
+                  }
+                }
+                await fetch("/api/sim/bridge/respond", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: cmd.id, result: { ok: true, count: ops.length } }),
+                });
+              }
+            }
+          } catch {
+            // Ignore transient local bridge poll errors
+          } finally {
+            bridgePollBusy = false;
           }
-        } catch {
-          // Ignore transient local bridge poll errors
-        }
-      }, 400);
-    }
+        }, 350);
+      }
     } catch {
       // Pure static deployment without local `sim_bridge.py`
     }

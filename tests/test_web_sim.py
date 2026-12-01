@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO_ROOT / "server"))
 import build_builtin_apps  # type: ignore[import-not-found]
 import bundle_packager  # type: ignore[import-not-found]
 import sim_bridge  # type: ignore[import-not-found]
+import vibe_mcp  # type: ignore[import-not-found]
 
 
 class PrebuiltArtifactsTest(unittest.TestCase):
@@ -231,6 +232,80 @@ class BundlePackagerTest(unittest.TestCase):
                     os.environ.pop("WAMRC", None)
                 else:
                     os.environ["WAMRC"] = old_wamrc
+
+
+class VibeMcpAndWatcherTest(unittest.TestCase):
+    def test_mcp_rpc_handshake_tools_and_sdk_reference(self) -> None:
+        init_resp = vibe_mcp.handle_rpc_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}
+        )
+        self.assertIsNotNone(init_resp)
+        assert init_resp is not None
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "micropixel-vibe-sim")
+
+        list_resp = vibe_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        assert list_resp is not None
+        tool_names = {t["name"] for t in list_resp["result"]["tools"]}
+        for expected in (
+            "micropixel_init_app",
+            "micropixel_build_and_preview",
+            "micropixel_screenshot",
+            "micropixel_interact",
+            "micropixel_switch_board",
+            "micropixel_get_logs",
+            "micropixel_sdk_reference",
+        ):
+            self.assertIn(expected, tool_names)
+
+        ref_resp = vibe_mcp.handle_rpc_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "micropixel_sdk_reference", "arguments": {"topic": "boards"}},
+            }
+        )
+        assert ref_resp is not None
+        self.assertFalse(ref_resp["result"]["isError"])
+        text = ref_resp["result"]["content"][0]["text"]
+        self.assertIn("reterminal-d1001", text)
+        self.assertIn("esp-mosaico", text)
+        self.assertIn("safe_inset_left", text)
+
+    def test_project_file_snapshot_ignores_build_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "sample"
+            (proj / "src").mkdir(parents=True)
+            (proj / "build").mkdir(parents=True)
+            (proj / "app.json").write_text('{"app_id":"local.sample"}', encoding="utf-8")
+            (proj / "src" / "main.cpp").write_text("int main() { return 0; }", encoding="utf-8")
+            (proj / "build" / "ignore.cpp").write_text("// ignored", encoding="utf-8")
+
+            snap = sim_bridge.snapshot_project_files(proj)
+            self.assertIn("app.json", snap)
+            self.assertIn("src/main.cpp", snap)
+            self.assertNotIn("build/ignore.cpp", snap)
+
+    def test_bridge_health_and_board_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            static_dir = Path(tmp) / "dist"
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            server = sim_bridge.SimServer(host="127.0.0.1", port=0, board="reterminal-d1001", static_root=static_dir)
+            thread = threading.Thread(target=server.httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                client = sim_bridge.SimControlClient(base_url=server.url, timeout=5)
+                h = client.health()
+                self.assertTrue(h["ok"])
+                self.assertEqual(h["board"], "reterminal-d1001")
+                self.assertFalse(h["browserConnected"])
+
+                sw = client.switch_board("metalio-claw4")
+                self.assertTrue(sw["ok"])
+                self.assertEqual(client.health()["board"], "metalio-claw4")
+            finally:
+                server.shutdown()
 
 
 if __name__ == "__main__":
