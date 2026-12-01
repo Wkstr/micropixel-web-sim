@@ -19,11 +19,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(REPO_ROOT / "server"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import build_builtin_apps  # type: ignore[import-not-found]
 import bundle_packager  # type: ignore[import-not-found]
 import sim_bridge  # type: ignore[import-not-found]
-import vibe_mcp  # type: ignore[import-not-found]
+import vibe  # type: ignore[import-not-found]
 
 
 class PrebuiltArtifactsTest(unittest.TestCase):
@@ -234,40 +235,9 @@ class BundlePackagerTest(unittest.TestCase):
                     os.environ["WAMRC"] = old_wamrc
 
 
-class VibeMcpAndWatcherTest(unittest.TestCase):
-    def test_mcp_rpc_handshake_tools_and_sdk_reference(self) -> None:
-        init_resp = vibe_mcp.handle_rpc_request(
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}
-        )
-        self.assertIsNotNone(init_resp)
-        assert init_resp is not None
-        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "micropixel-vibe-sim")
-
-        list_resp = vibe_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert list_resp is not None
-        tool_names = {t["name"] for t in list_resp["result"]["tools"]}
-        for expected in (
-            "micropixel_init_app",
-            "micropixel_build_and_preview",
-            "micropixel_screenshot",
-            "micropixel_interact",
-            "micropixel_switch_board",
-            "micropixel_get_logs",
-            "micropixel_sdk_reference",
-        ):
-            self.assertIn(expected, tool_names)
-
-        ref_resp = vibe_mcp.handle_rpc_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": "micropixel_sdk_reference", "arguments": {"topic": "boards"}},
-            }
-        )
-        assert ref_resp is not None
-        self.assertFalse(ref_resp["result"]["isError"])
-        text = ref_resp["result"]["content"][0]["text"]
+class VibeCliAndWatcherTest(unittest.TestCase):
+    def test_vibe_sdk_reference_boards(self) -> None:
+        text = vibe.read_sdk_reference("boards")
         self.assertIn("reterminal-d1001", text)
         self.assertIn("esp-mosaico", text)
         self.assertIn("safe_inset_left", text)

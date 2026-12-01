@@ -1,23 +1,23 @@
 ---
 name: micropixel-vibe-coding
-description: Create, iteratively preview, visually verify, and prepare MicroPixel C++23 WebAssembly apps using the zero-config MicroPixel Web Simulator (`scripts/vibe.py` CLI or optional `server/vibe_mcp.py` MCP server) with auto hot-reload, screenshots, input injection, multi-board checks, and one-click browser Web Serial flashing.
+description: Create, iteratively preview, visually verify, and prepare MicroPixel C++23 WebAssembly apps using the zero-config MicroPixel Web Simulator (`scripts/vibe.py`) with auto hot-reload, screenshots, input injection, multi-board checks, and one-click browser Web Serial flashing.
 ---
 
 # MicroPixel Vibe Coding Skill
 
 Use this skill whenever a user wants to create, edit, debug, or polish a MicroPixel app (Seeed reTerminal D1001, Metalio-Claw4, M5Stack Tab5, KSDIY P4C5, ESP-Mosaico, SenseCAP Watcher, ESP32-S3-BOX-3, etc.) without needing physical hardware during development.
 
-## Tooling Modes (Zero-Config CLI First, Auto-Discovered MCP Included)
+## Zero-Config CLI Commands (`python3 scripts/vibe.py`)
 
-- **Default (works immediately in any agent session with zero setup)**: use `python3 scripts/vibe.py <command>`:
-  - `setup` — auto-prepares Node build, official MicroPixel Guest SDK, and WASI-SDK 33 (no local `wamrc` required)
-  - `sdk [overview|scene|ui|direct_surface|input|audio|sensors|storage|boards|examples]` — read authoritative SDK docs/headers
-  - `init <dir> --app-id <id> --title "<Title>"` — scaffold canonical `app.json` + `src/main.cpp`
-  - `preview <dir> --board <board> --out <png> --open` — incrementally compile `.mpxsim`, auto-start `sim_bridge.py --watch`, hot-reload the live browser tab, and save a PNG screenshot (falls back to headless rendering automatically if no browser tab is open yet)
-  - `interact --ops '<json>' --out <png>` — inject `tap`, `swipe`, `key`, `imu`, `wait` and save the resulting screenshot
-  - `board <board-id> --out <png>` — switch board live and capture a screenshot
-  - `screenshot --out <png>` / `logs` — capture frame or read logs/panic diagnostics
-- **Project-level MCP mode**: `.mcp.json`, `.cursor/mcp.json`, and `.codex/config.toml` pre-register `micropixel-sim` (`server/vibe_mcp.py`). If those MCP tools are active in your session, you may call `micropixel_*` directly (which return inline PNG images).
+Works identically in every AI coding agent (`pi`, Claude Code, Cursor, Codex, Antigravity, OpenCode, etc.) with zero MCP setup:
+
+- `python3 scripts/vibe.py setup` — auto-prepares Node build, official MicroPixel Guest SDK, and WASI-SDK 33 (no local `wamrc` or ESP-IDF required)
+- `python3 scripts/vibe.py sdk [overview|scene|ui|direct_surface|input|audio|sensors|storage|boards|examples]` — read authoritative SDK docs/headers
+- `python3 scripts/vibe.py init <dir> --app-id <id> --title "<Title>"` — scaffold canonical `app.json` + `src/main.cpp`
+- `python3 scripts/vibe.py preview <dir> --board <board> --out <png> --open` — incrementally compile `.mpxsim`, auto-start `sim_bridge.py --watch`, hot-reload the live browser tab, and save a PNG screenshot (falls back to headless rendering automatically if no browser tab is open yet)
+- `python3 scripts/vibe.py interact --ops '<json>' --out <png>` — inject `tap`, `swipe`, `key`, `imu`, `wait` and save the resulting screenshot
+- `python3 scripts/vibe.py board <board-id> --out <png>` — switch board live and capture a screenshot
+- `python3 scripts/vibe.py screenshot --out <png>` / `logs` — capture frame or read logs/panic diagnostics
 
 ## Seamless Vibe Coding Loop
 
@@ -38,7 +38,7 @@ Always execute this loop autonomously—never ask the user to manually compile, 
      - Reuse SDK helpers (`math.hpp`, `XorShift32`, `CyclicPool`, `FixedString`, `ToneSequencer`, `TiltFilter`, `KVStore`) instead of duplicating them.
      - For Chinese UI, verify font glyph coverage in actual rendered screenshots.
 4. **Build, hot-reload, and visually inspect**:
-   - Run `preview` (or `micropixel_build_and_preview`). If compilation fails, fix the C++ error and retry automatically.
+   - Run `python3 scripts/vibe.py preview <dir> --board <board> --out build/preview.png --open`. If compilation fails, fix the C++ error and retry automatically.
    - **Inspect the PNG screenshot directly** for blank screens, clipped text, overlapping widgets, weak contrast, or safe-inset violations.
 5. **Verify interactions & responsive layouts**:
    - Exercise buttons, navigation, and gameplay with `interact` (`tap`/`swipe`/`key`/`imu`/`wait`) and inspect the post-interaction screenshot.

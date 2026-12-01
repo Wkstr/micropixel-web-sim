@@ -2,7 +2,7 @@
 
 This repository provides a browser & headless simulator, an in-browser RISC-V AOT compiler (`wamrc-riscv32.wasm`), and a zero-config Vibe Coding toolchain for building **MicroPixel C++23 Guest WebAssembly apps** without requiring physical hardware during development.
 
-Read `.agents/skills/micropixel-vibe-coding/SKILL.md` (mirrored at `skills/micropixel-vibe-coding/SKILL.md`) for full SDK rules and the visual verification loop. Project-level MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`) are pre-wired to `server/vibe_mcp.py`, while `scripts/vibe.py` works out of the box in any session without MCP.
+Read `.agents/skills/micropixel-vibe-coding/SKILL.md` (mirrored at `skills/micropixel-vibe-coding/SKILL.md`) for full SDK rules and the visual verification loop. All operations run through `python3 scripts/vibe.py` so any AI coding agent (`pi`, Claude Code, Cursor, Codex, Antigravity, OpenCode, etc.) works identically in a single session with zero MCP setup.
 
 ## Default Vibe Coding Workflow (Zero-Setup CLI)
 

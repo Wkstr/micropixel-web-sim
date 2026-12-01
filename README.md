@@ -83,43 +83,21 @@ For frontend hot module replacement:
 pnpm run dev
 ```
 
-## AI Vibe Coding (Claude Code / Cursor / Codex / Antigravity)
+## AI Vibe Coding (Universal Skill + `scripts/vibe.py`)
 
-Connect local AI coding agents directly to the simulator for a hardware-free loop (**prompt → incremental `.mpxsim` build & browser auto hot-reload → inline screenshot & interaction self-check → one-click browser Web Serial flashing**), with no local `wamrc` required:
+Zero MCP configuration required—works identically across **pi / Claude Code / Cursor / Codex / Antigravity / OpenCode** via standard `AGENTS.md`, `CLAUDE.md`, `.agents/skills/micropixel-vibe-coding/SKILL.md`, and `scripts/vibe.py`:
 
-1. **Register the zero-dependency Stdio MCP Server** (`server/vibe_mcp.py`):
-   - **Claude Code**:
-     ```bash
-     claude mcp add micropixel-sim -- python3 /abs/path/to/micropixel-web-sim/server/vibe_mcp.py
-     ```
-   - **Cursor** (`.cursor/mcp.json`) / **Antigravity** (`mcp_config.json`):
-     ```json
-     {
-       "mcpServers": {
-         "micropixel-sim": {
-           "command": "python3",
-           "args": ["/abs/path/to/micropixel-web-sim/server/vibe_mcp.py"]
-         }
-       }
-     }
-     ```
-   - **Codex** (`~/.codex/config.toml`):
-     ```toml
-     [mcp_servers.micropixel-sim]
-     command = "python3"
-     args = ["/abs/path/to/micropixel-web-sim/server/vibe_mcp.py"]
-     ```
-2. **Load the Skill**: Install [skills/micropixel-vibe-coding/SKILL.md](skills/micropixel-vibe-coding/SKILL.md) into your AI tool's skills folder.
-3. **Manual Watch Mode (optional)**:
+1. **One-Sentence Start**: Paste the prompt at the top of this README into your AI coding agent; it automatically runs `python3 scripts/vibe.py` for SDK setup, incremental builds, browser hot-reload, PNG screenshot verification, and interaction checks.
+2. **Manual Watch Mode (optional)**:
    ```bash
    python3 server/sim_bridge.py --project /path/to/my-app --watch --open
    ```
    When happy with the preview, click **Deploy** in the simulator toolbar to lazily load `wamrc-riscv32.wasm` in-browser (cached in Cache Storage) and flash directly over Web Serial to RISC-V hardware (D1001 / Claw4 / Tab5 / P4C5 / Mosaico).
-4. **Remote SSH Preview & Web Serial Flashing**: If running the agent/simulator on a remote SSH server, forward port `4178` from your local computer:
+3. **Remote SSH Preview & Web Serial Flashing**: If running the agent/simulator on a remote SSH server, forward port `4178` from your local computer:
    ```bash
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 USER@HOST
    ```
-   Then open `http://127.0.0.1:4178/` in your local Chrome / Edge for both live preview and local USB Web Serial flashing (project-level `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `CLAUDE.md`, and `.agents/skills/` are pre-wired in the repo).
+   Then open `http://127.0.0.1:4178/` in your local Chrome / Edge for both live preview and local USB Web Serial flashing.
 
 ### Tests
 
