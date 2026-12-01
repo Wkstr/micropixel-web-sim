@@ -12,11 +12,13 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 
 ## One-Sentence AI Vibe Coding Prompt (Zero Setup)
 
-No physical board, no local `wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity**:
+No physical board, no local `wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity / pi** (works both for first-time setup and subsequent apps):
 
 ```text
-Clone https://github.com/Wkstr/micropixel-web-sim with `--depth 1`, read its `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md`, and follow that workflow: first ask me what MicroPixel app or game I want to build and which target board to use (default: reTerminal D1001), then set up, develop, visually verify in the simulator, and ask before flashing.
+Use the existing local `micropixel-web-sim` repo if already present (in the current directory or `./micropixel-web-sim`, preserving existing changes), otherwise clone https://github.com/Wkstr/micropixel-web-sim with `--depth 1`. Read its `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md` and follow that workflow: first check `workspace-apps/` and ask me whether to build a new MicroPixel app/game or update an existing one (plus target board, default: reTerminal D1001), then set up, develop, visually verify in the simulator, and ask before flashing.
 ```
+
+> Already inside the cloned `micropixel-web-sim` directory? You can skip the prompt and simply tell your agent what app to build or edit—it auto-loads `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md`.
 
 ## Highlights
 

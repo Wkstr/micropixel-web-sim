@@ -9,7 +9,7 @@ Read `.agents/skills/micropixel-vibe-coding/SKILL.md` for full SDK rules and the
 When a user asks you to build a MicroPixel app using this repository:
 
 1. **Clarify the idea first (briefly)**:
-   - Ask what app/game they want to build and which board(s) they target (default: `reterminal-d1001`, 800×1280 portrait). Only ask about genuinely ambiguous requirements; decide sensible defaults for the rest.
+   - Check whether `workspace-apps/` already contains existing apps. If so, ask whether the user wants to create a new app/game or update an existing one (preserving other apps untouched); otherwise ask what app/game they want to build, plus which board(s) they target (default: `reterminal-d1001`, 800×1280 portrait). Only ask about genuinely ambiguous requirements; decide sensible defaults for the rest.
 2. **Preserve existing changes & prepare environment automatically**:
    - Check `git status --short` and never overwrite unrelated uncommitted work.
    - Run `python3 scripts/vibe.py setup`. This automatically checks Node/pnpm, builds the Web Simulator if needed, and downloads + verifies the official MicroPixel Guest SDK and WASI-SDK 33 into `~/.cache/micropixel/` if not already installed. **No local `wamrc` or ESP-IDF is required.**

@@ -12,11 +12,13 @@
 
 ## 一句话用 AI 开发 MicroPixel 应用（零配置 Vibe Coding）
 
-无需实体开发板、无需手动安装 `wamrc` 或配置 MCP，直接把下面这段提示词复制给 **Claude Code / Cursor / Codex / Antigravity** 即可开始：
+无需实体开发板、无需手动安装 `wamrc` 或配置 MCP，直接把下面这段提示词复制给 **Claude Code / Cursor / Codex / Antigravity / pi**（首次自动克隆，后续自动复用本地仓库）：
 
 ```text
-用 `--depth 1` 克隆 https://github.com/Wkstr/micropixel-web-sim ，先阅读仓库内的 `AGENTS.md` 和 `.agents/skills/micropixel-vibe-coding/SKILL.md` 并按其中流程执行：先询问我要开发什么 MicroPixel 应用或游戏以及目标板型（默认 reTerminal D1001），再自主完成环境准备、开发、模拟器视觉自检与交付，未经确认不烧录真机。
+如果当前目录或 `./micropixel-web-sim` 已有仓库则直接复用（保留已有改动，无需重复克隆），否则用 `--depth 1` 克隆 https://github.com/Wkstr/micropixel-web-sim 。先阅读仓库内的 `AGENTS.md` 和 `.agents/skills/micropixel-vibe-coding/SKILL.md` 并按其中流程执行：先检查 `workspace-apps/` 下的现有项目，再询问我要新建什么 MicroPixel 应用/游戏还是继续修改已有应用，以及目标板型（默认 reTerminal D1001），随后自主完成环境准备、开发、模拟器视觉自检与交付，未经确认不烧录真机。
 ```
+
+> 如果你已经在克隆好的 `micropixel-web-sim` 目录中启动了 AI 工具，无需再贴整段提示词，直接说「帮我做一个 xxx 应用」或「修改 `workspace-apps/xxx`」即可（工具会自动读取 `AGENTS.md` 与 `.agents/skills/`）。
 
 ## 核心特性
 
