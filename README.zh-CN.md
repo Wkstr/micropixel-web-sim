@@ -16,7 +16,7 @@
 
 ```text
 请直接下载完整项目源码：https://github.com/Wkstr/micropixel-web-sim 。基于这个项目，先询问我要开发什么 MicroPixel 应用或游戏，以及目标开发板（默认 reTerminal D1001）。
-先阅读仓库根目录的 AGENTS.md 和 skills/micropixel-vibe-coding/SKILL.md，运行 `python3 scripts/vibe.py setup` 自行准备 MicroPixel SDK、WASI-SDK 与模拟器环境（无需安装本地 wamrc）。
+先阅读仓库根目录的 AGENTS.md 和 .agents/skills/micropixel-vibe-coding/SKILL.md，运行 `python3 scripts/vibe.py setup` 自行准备 MicroPixel SDK、WASI-SDK 与模拟器环境（无需安装本地 wamrc）。
 保留已有修改，在 `workspace-apps/` 下新建项目开发。参考 SDK 接口重新设计原创应用界面与交互，不照搬 demo；适配目标屏幕安全区，中文界面检查字体覆盖。关键需求不明确时询问，其余自主完成。
 使用 `python3 scripts/vibe.py preview` 热重载预览并自行查看截屏与交互测试结果，修复视觉和逻辑问题后，交付可运行的 `.mpxsim` 与本地预览链接，说明测试结果与未验证项。完成后主动询问是否要到网页点击「部署到真机」进行刷机测试，未经确认不烧录。
 ```

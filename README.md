@@ -16,7 +16,7 @@ No physical board, no local `wamrc`, and no manual MCP setup required—paste th
 
 ```text
 Clone the full repository: https://github.com/Wkstr/micropixel-web-sim . Based on this project, first ask me what MicroPixel app or game I want to build and which target board to design for (default: reTerminal D1001).
-Read AGENTS.md and skills/micropixel-vibe-coding/SKILL.md first, then run `python3 scripts/vibe.py setup` to automatically prepare the MicroPixel Guest SDK, WASI-SDK, and simulator build (no local wamrc needed).
+Read AGENTS.md and .agents/skills/micropixel-vibe-coding/SKILL.md first, then run `python3 scripts/vibe.py setup` to automatically prepare the MicroPixel Guest SDK, WASI-SDK, and simulator build (no local wamrc needed).
 Preserve existing changes and create the new app under `workspace-apps/`. Design original UI and interactions using the MicroPixel C++23 SDK rather than copying demos; respect display safe insets and verify CJK font coverage for Chinese UI. Ask only when key requirements are ambiguous, and complete the rest autonomously.
 Use `python3 scripts/vibe.py preview` (plus `interact` and `board`) to hot-reload, inspect screenshots visually, and fix layout or logic issues. Deliver the working `.mpxsim` and local preview URL, report test results and unverified hardware items, and ask before flashing—never flash without confirmation (RISC-V boards can be flashed with one click via the browser toolbar's Deploy button).
 ```
