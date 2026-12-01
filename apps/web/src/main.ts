@@ -1179,6 +1179,7 @@ const router = new HostRouter(currentBoard, presenter, {
     if (diagnostic) {
       statusBadge.textContent = `err: ${diagnostic.code}`;
       statusBadge.className = "badge err";
+      showToast(`${diagnostic.code}: ${diagnostic.detail}`, "err");
     } else {
       statusBadge.textContent = `exit ${exitCode}`;
       statusBadge.className = "badge";
@@ -1588,12 +1589,12 @@ async function installAndLaunchAppFile(bytes: Uint8Array, fileName: string): Pro
     appId: pkg.appId,
     message: `Installed ${pkg.title} (${sizeKib} KiB) to Extension Storage.`,
   });
-  showToast(t("toastInstalled", { title: pkg.title, kib: sizeKib }), "ok");
   scheduleDevtoolsRender();
 
   if (entry) {
     await launchCatalogItem(entry, pkg);
   }
+  showToast(t("toastInstalled", { title: pkg.title, kib: sizeKib }), "ok");
 }
 
 function stopActiveGuestSessionQuietly(): void {
@@ -1822,7 +1823,11 @@ const languagePackHostContext: LanguagePackHostContext = {
   },
 };
 
-async function applyCustomLanguageFontFile(bytes: Uint8Array, fileName: string): Promise<boolean> {
+async function applyCustomLanguageFontFile(
+  bytes: Uint8Array,
+  fileName: string,
+  options?: { relaunch?: boolean; quiet?: boolean },
+): Promise<boolean> {
   let ttfBytes: Uint8Array;
   let targetLocale: string | null = null;
   try {
@@ -1859,9 +1864,11 @@ async function applyCustomLanguageFontFile(bytes: Uint8Array, fileName: string):
     appId: "",
     message: `Loaded custom language font ${fileName} (${ttfBytes.byteLength} B TTF${targetLocale ? `, locale=${targetLocale}` : ""}).`,
   });
-  showToast(t("toastFontLoaded", { name: fileName }), "ok");
+  if (!options?.quiet) {
+    showToast(t("toastFontLoaded", { name: fileName }), "ok");
+  }
   scheduleDevtoolsRender();
-  if (currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
+  if (options?.relaunch !== false && currentPkg && !sysui.isShowingUi()) await router.launchApp(currentPkg);
   return true;
 }
 
@@ -3389,13 +3396,31 @@ function escapeHtml(s: string): string {
 }
 
 // ---- Wire Controls ----
+async function fetchWithTimeout(url: string, init: RequestInit | undefined, timeoutMs: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function launchLoadedPackage(
   pkg: LoadedAppPackage,
   catalogId: string | null = null,
   catalogIndex = -1,
 ): Promise<void> {
+  if (!screenOn) {
+    wakeScreen();
+  }
+  noteUserActivity();
   currentPkg = pkg;
   currentCatalogId = catalogId;
+  if (!catalogId && currentAdhocAppBytes) {
+    deploySelectedAppId = "__adhoc__";
+    appSelect.value = "";
+  }
   if (runningCatalogIndex >= 0 && runningCatalogIndex !== catalogIndex) {
     sysui.restoreDefaultCover(runningCatalogIndex);
   }
@@ -3427,7 +3452,7 @@ async function loadAndRunUrl(
   catalogId: string | null = null,
   catalogIndex = -1,
 ): Promise<void> {
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, { cache: "no-store" }, 15_000);
   if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
   const pkg = loadAppBuffer(bytes, label);
@@ -3889,27 +3914,79 @@ async function init(): Promise<void> {
     location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]";
   if (isLocalHost) {
     try {
-      const sessResp = await fetch("/api/sim/session.json");
+      const sessResp = await fetchWithTimeout("/api/sim/session.json", { cache: "no-store" }, 4000);
       if (sessResp.ok) {
         const sess = (await sessResp.json()) as {
+          serverId?: string;
           board?: string;
           hasLocalApp?: boolean;
           localAppUrl?: string | null;
+          localAppSha256?: string | null;
           hasFontPack?: boolean;
           fontPackUrl?: string | null;
           reloadToken?: number;
           buildState?: { status?: string; updatedAt?: number; error?: string | null; appId?: string | null; buildMs?: number };
         };
-        if (sess.hasFontPack && sess.fontPackUrl) {
-          const fontResp = await fetch(sess.fontPackUrl);
-          if (fontResp.ok) {
-            await applyCustomLanguageFontFile(new Uint8Array(await fontResp.arrayBuffer()), "sim-bridge-font-pack");
+
+        const makeReloadKey = (
+          serverId?: string | null,
+          reloadToken?: number | null,
+          sha256?: string | null,
+        ): string => `${serverId ?? ""}:${reloadToken ?? 0}:${sha256 ?? ""}`;
+
+        // Sync initial board from local bridge when the URL did not explicitly override ?board=...
+        if (sess.board && !params.get("board") && sess.board !== currentBoard.id) {
+          try {
+            currentBoard = getBoardProfile(sess.board);
+            boardSelect.value = currentBoard.id;
+            router.setBoard(currentBoard);
+            await renderBoardShell();
+            renderPeripheralsPanel();
+            syncUrlParams();
+            await syncBoardSysUi(!sess.hasLocalApp && !initialAppMatch && !appUrl);
+          } catch {
+            // Keep default board if bridge reported an unknown profile
           }
         }
-        if (sess.hasLocalApp && sess.localAppUrl && !appUrl) {
-          await loadAndRunUrl(`${sess.localAppUrl}?t=${sess.reloadToken ?? 1}`, "local-app.mpxsim");
+
+        let loadedBridgeFontPack = false;
+        const willLoadInitialLocal = Boolean(sess.hasLocalApp && sess.localAppUrl && !appUrl);
+        if (sess.hasFontPack && sess.fontPackUrl) {
+          try {
+            const fontResp = await fetchWithTimeout(sess.fontPackUrl, { cache: "no-store" }, 15_000);
+            if (fontResp.ok) {
+              loadedBridgeFontPack = await applyCustomLanguageFontFile(
+                new Uint8Array(await fontResp.arrayBuffer()),
+                "sim-bridge-font-pack",
+                { relaunch: !willLoadInitialLocal },
+              );
+            }
+          } catch {
+            // Non-fatal: continue loading local app & starting hot-reload poller
+          }
         }
-        let lastReloadToken = sess.reloadToken ?? 1;
+
+        let lastReloadKey = makeReloadKey(sess.serverId, sess.reloadToken ?? 1, sess.localAppSha256);
+        let lastFailedReloadKey = "";
+        if (willLoadInitialLocal && sess.localAppUrl) {
+          try {
+            await loadAndRunUrl(`${sess.localAppUrl}?t=${encodeURIComponent(lastReloadKey)}`, "local-app.mpxsim");
+          } catch (err) {
+            lastFailedReloadKey = lastReloadKey;
+            lastReloadKey = "";
+            const msg = err instanceof Error ? err.message : String(err);
+            logs.push({
+              sequence: logs.length + 1,
+              timestampUs: 0,
+              level: 4,
+              source: "host",
+              appId: "",
+              message: `Failed to load local app: ${msg}`,
+            });
+            showToast(`Failed to load local app: ${msg}`, "err");
+            scheduleDevtoolsRender();
+          }
+        }
         let lastBuildUpdatedAt = sess.buildState?.updatedAt ?? 0;
         let lastSentLogSeq = 0;
         let bridgePollBusy = false;
@@ -3940,18 +4017,32 @@ async function init(): Promise<void> {
           try {
             const newLogs = logs.filter((e) => e.sequence > lastSentLogSeq);
             if (newLogs.length > 0) lastSentLogSeq = newLogs[newLogs.length - 1].sequence;
-            await fetch("/api/sim/bridge/telemetry", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ snapshot: latestSnapshot, logs: newLogs }),
-            });
-            const pollResp = await fetch("/api/sim/bridge/poll");
+            try {
+              await fetchWithTimeout(
+                "/api/sim/bridge/telemetry",
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ snapshot: latestSnapshot, logs: newLogs }),
+                },
+                4000,
+              );
+            } catch {
+              // Ignore transient telemetry post errors and still poll for reloads/commands
+            }
+
+            const pollResp = await fetchWithTimeout("/api/sim/bridge/poll", { cache: "no-store" }, 4000);
             if (!pollResp.ok) return;
             const pollData = (await pollResp.json()) as {
+              serverId?: string;
               commands?: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
               reloadToken?: number;
               hasLocalApp?: boolean;
               localAppUrl?: string | null;
+              localAppSha256?: string | null;
+              hasFontPack?: boolean;
+              fontPackUrl?: string | null;
+              board?: string;
               buildState?: { status?: string; updatedAt?: number; error?: string | null; appId?: string | null; title?: string | null; buildMs?: number };
             };
 
@@ -3965,70 +4056,150 @@ async function init(): Promise<void> {
               lastBuildUpdatedAt = bs.updatedAt;
             }
 
-            // Dynamic hot-reload whenever a new local .mpxsim is built (even if simulator booted before project existed)
-            if (pollData.hasLocalApp && pollData.localAppUrl && pollData.reloadToken && pollData.reloadToken !== lastReloadToken) {
-              lastReloadToken = pollData.reloadToken;
-              await loadAndRunUrl(`${pollData.localAppUrl}?t=${pollData.reloadToken}`, "local-app.mpxsim");
-              const msNote = bs?.buildMs ? ` (${bs.buildMs}ms)` : "";
-              showToast(`Hot-reloaded ${currentPkg?.title || "local app"}${msNote}`, "ok");
+            const commands = pollData.commands ?? [];
+            const hasExplicitReloadCmd = commands.some((c) => c.type === "reload");
+            const nextReloadKey = makeReloadKey(pollData.serverId, pollData.reloadToken, pollData.localAppSha256);
+            const shouldHotReload = Boolean(
+              pollData.hasLocalApp &&
+                pollData.localAppUrl &&
+                (hasExplicitReloadCmd || (nextReloadKey !== lastReloadKey && nextReloadKey !== lastFailedReloadKey)),
+            );
+
+            // Load bridge-provided font pack if it became available after initial page load (e.g. CJK auto-detect)
+            if (pollData.hasFontPack && pollData.fontPackUrl && !loadedBridgeFontPack) {
+              try {
+                const fontResp = await fetchWithTimeout(pollData.fontPackUrl, { cache: "no-store" }, 15_000);
+                if (fontResp.ok) {
+                  loadedBridgeFontPack = await applyCustomLanguageFontFile(
+                    new Uint8Array(await fontResp.arrayBuffer()),
+                    "sim-bridge-font-pack",
+                    { relaunch: !shouldHotReload },
+                  );
+                }
+              } catch {
+                // Non-fatal
+              }
             }
 
-            for (const cmd of pollData.commands ?? []) {
-              if (cmd.type === "screenshot") {
-                const shot = await presenter.capturePngWithHash();
-                const buf = new Uint8Array(await shot.blob.arrayBuffer());
-                let bin = "";
-                for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-                await fetch("/api/sim/bridge/telemetry", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    screenshotPngBase64: btoa(bin),
-                    width: shot.width,
-                    height: shot.height,
-                  }),
+            // Dynamic hot-reload whenever a new local .mpxsim is built (even if simulator booted before project existed
+            // or sim_bridge.py restarted with a fresh reloadToken)
+            let reloadOk = true;
+            let reloadError = "";
+            if (shouldHotReload && pollData.localAppUrl) {
+              try {
+                await loadAndRunUrl(
+                  `${pollData.localAppUrl}?t=${encodeURIComponent(nextReloadKey)}`,
+                  "local-app.mpxsim",
+                );
+                lastReloadKey = nextReloadKey;
+                lastFailedReloadKey = "";
+                const msNote = bs?.buildMs ? ` (${bs.buildMs}ms)` : "";
+                showToast(`Hot-reloaded ${currentPkg?.title || "local app"}${msNote}`, "ok");
+              } catch (err) {
+                reloadOk = false;
+                reloadError = err instanceof Error ? err.message : String(err);
+                lastFailedReloadKey = nextReloadKey;
+                logs.push({
+                  sequence: logs.length + 1,
+                  timestampUs: 0,
+                  level: 4,
+                  source: "host",
+                  appId: "",
+                  message: `Hot-reload failed: ${reloadError}`,
                 });
-                await fetch("/api/sim/bridge/respond", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ id: cmd.id, result: { ok: true, width: shot.width, height: shot.height, sha256: shot.sha256 } }),
-                });
-              } else if (cmd.type === "set_board") {
-                const requestedBoard = String(cmd.payload.board ?? "").trim();
-                try {
-                  currentBoard = getBoardProfile(requestedBoard);
-                  boardSelect.value = currentBoard.id;
-                  router.setBoard(currentBoard);
-                  await renderBoardShell();
-                  renderPeripheralsPanel();
-                  syncUrlParams();
-                  if (currentPkg) {
-                    await syncBoardSysUi(false);
-                    setLauncherVisible(false);
-                    router.setPresenterPaused(false);
-                    await router.launchApp(currentPkg);
-                  } else {
-                    await syncBoardSysUi(true);
-                  }
-                  await fetch("/api/sim/bridge/respond", {
+                showToast(`Hot-reload failed: ${reloadError}`, "err");
+                scheduleDevtoolsRender();
+              }
+            }
+
+            for (const cmd of commands) {
+              if (cmd.type === "reload") {
+                await fetchWithTimeout(
+                  "/api/sim/bridge/respond",
+                  {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       id: cmd.id,
-                      result: {
-                        ok: true,
-                        board: currentBoard.id,
-                        width: currentBoard.display?.width ?? 0,
-                        height: currentBoard.display?.height ?? 0,
-                      },
+                      result: reloadOk ? { ok: true } : { ok: false, error: reloadError || "Reload failed" },
                     }),
-                  });
-                } catch (err) {
-                  await fetch("/api/sim/bridge/respond", {
+                  },
+                  4000,
+                );
+              } else if (cmd.type === "screenshot") {
+                const shot = await presenter.capturePngWithHash();
+                const buf = new Uint8Array(await shot.blob.arrayBuffer());
+                let bin = "";
+                for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+                await fetchWithTimeout(
+                  "/api/sim/bridge/telemetry",
+                  {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ id: cmd.id, result: { ok: false, error: err instanceof Error ? err.message : String(err) } }),
-                  });
+                    body: JSON.stringify({
+                      screenshotPngBase64: btoa(bin),
+                      width: shot.width,
+                      height: shot.height,
+                    }),
+                  },
+                  8000,
+                );
+                await fetchWithTimeout(
+                  "/api/sim/bridge/respond",
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id: cmd.id, result: { ok: true, width: shot.width, height: shot.height, sha256: shot.sha256 } }),
+                  },
+                  4000,
+                );
+              } else if (cmd.type === "set_board") {
+                const requestedBoard = String(cmd.payload.board ?? "").trim();
+                try {
+                  const nextBoard = getBoardProfile(requestedBoard);
+                  if (nextBoard.id !== currentBoard.id) {
+                    currentBoard = nextBoard;
+                    boardSelect.value = currentBoard.id;
+                    router.setBoard(currentBoard);
+                    await renderBoardShell();
+                    renderPeripheralsPanel();
+                    syncUrlParams();
+                    if (currentPkg) {
+                      await syncBoardSysUi(false);
+                      setLauncherVisible(false);
+                      router.setPresenterPaused(false);
+                      await router.launchApp(currentPkg);
+                    } else {
+                      await syncBoardSysUi(true);
+                    }
+                  }
+                  await fetchWithTimeout(
+                    "/api/sim/bridge/respond",
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        id: cmd.id,
+                        result: {
+                          ok: true,
+                          board: currentBoard.id,
+                          width: currentBoard.display?.width ?? 0,
+                          height: currentBoard.display?.height ?? 0,
+                        },
+                      }),
+                    },
+                    4000,
+                  );
+                } catch (err) {
+                  await fetchWithTimeout(
+                    "/api/sim/bridge/respond",
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ id: cmd.id, result: { ok: false, error: err instanceof Error ? err.message : String(err) } }),
+                    },
+                    4000,
+                  );
                 }
               } else if (cmd.type === "input") {
                 const ops = (cmd.payload.operations as Array<Record<string, unknown>>) ?? [];
@@ -4094,11 +4265,15 @@ async function init(): Promise<void> {
                     if (op.delayMs) await sleepMs(Number(op.delayMs));
                   }
                 }
-                await fetch("/api/sim/bridge/respond", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ id: cmd.id, result: { ok: true, count: ops.length } }),
-                });
+                await fetchWithTimeout(
+                  "/api/sim/bridge/respond",
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id: cmd.id, result: { ok: true, count: ops.length } }),
+                  },
+                  4000,
+                );
               }
             }
           } catch {

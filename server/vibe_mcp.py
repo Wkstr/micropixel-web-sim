@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,16 @@ def _sim_health(base_url: str, timeout: float = 1.5) -> dict[str, Any] | None:
         return None
 
 
+def _maybe_open_sim_browser(url: str, board: str, *, allow_open: bool) -> bool:
+    if not allow_open or os.environ.get("MICROPIXEL_SIM_NO_OPEN", "") == "1":
+        return False
+    target = f"{url.rstrip('/')}/?board={urllib.parse.quote(board)}"
+    try:
+        return bool(webbrowser.open(target))
+    except Exception:
+        return False
+
+
 def ensure_sim_server_running(
     *,
     project_dir: Path | None = None,
@@ -76,6 +87,8 @@ def ensure_sim_server_running(
     discovered = sim_bridge.SimControlClient.discover_url()
     health = _sim_health(discovered)
     if health and health.get("ok"):
+        if open_browser and not health.get("browserConnected"):
+            _maybe_open_sim_browser(discovered, board, allow_open=True)
         return discovered, health
 
     port = int(os.environ.get("MICROPIXEL_SIM_PORT", "4178"))
@@ -482,7 +495,9 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         want_shot = bool(args.get("captureScreenshot", True))
         wait_ms = max(100, min(5000, int(args.get("waitMs", 450))))
 
-        url, _health = ensure_sim_server_running(project_dir=proj_dir, board=board, open_browser=open_browser)
+        # Start the bridge server first WITHOUT opening the browser yet, then build `.mpxsim`
+        # so the very first browser load immediately receives the built app (and any auto-detected CJK font pack).
+        url, _health = ensure_sim_server_running(project_dir=proj_dir, board=board, open_browser=False)
         client = sim_bridge.SimControlClient(base_url=url, timeout=60.0)
         build_res = client.build_project(proj_dir, force=force, board=board)
         if not build_res.get("ok"):
@@ -490,6 +505,10 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "content": [_text_block({**build_res, "simulatorUrl": url})],
                 "isError": True,
             }
+
+        opened_now = False
+        if open_browser and not build_res.get("browserConnected"):
+            opened_now = _maybe_open_sim_browser(url, board, allow_open=True)
 
         summary: dict[str, Any] = {
             "ok": True,
@@ -502,6 +521,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "buildMs": build_res.get("buildMs"),
             "reloadToken": build_res.get("reloadToken"),
             "browserConnected": build_res.get("browserConnected"),
+            "browserOpened": opened_now,
             "flashHint": (
                 f"User can preview live at {url} and click 'Deploy' to compile RISC-V AOT in-browser "
                 "(wamrc-riscv32.wasm) and flash via Web Serial."

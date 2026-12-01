@@ -460,6 +460,9 @@ export class SysUiController {
       this.wasForegroundVisual = false;
       this.stepAndPresent(true);
     } else {
+      if (this.bridge.isStatusLayerOpen()) {
+        this.bridge.closeStatusLayer();
+      }
       this.bridge.enterForeground();
       this.wasForegroundVisual = true;
     }
@@ -490,6 +493,9 @@ export class SysUiController {
 
   enterForeground(): void {
     if (!this.bridge) return;
+    if (this.bridge.isStatusLayerOpen()) {
+      this.bridge.closeStatusLayer();
+    }
     this.bridge.enterForeground();
     this.wasForegroundVisual = true;
   }

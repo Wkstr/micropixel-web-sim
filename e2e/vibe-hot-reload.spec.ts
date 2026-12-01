@@ -130,4 +130,45 @@ test.describe("Layer-1 Vibe Coding Live Bridge & Hot-Reload E2E", () => {
       proc.kill("SIGTERM");
     }
   });
+
+  test("hot-reloads cleanly after server restart with same reloadToken and dismisses Control Center", async ({
+    page,
+  }) => {
+    const port = 4189;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    let proc: ChildProcess = spawn(
+      "python3",
+      [BRIDGE_SCRIPT, "--host", "127.0.0.1", "--port", String(port), "--board", "reterminal-d1001"],
+      { cwd: REPO_ROOT, stdio: "pipe" },
+    );
+
+    try {
+      await waitForHealth(baseUrl);
+
+      // Boot browser while bridge has no local app yet (lands in D1001 App Hall, reloadToken=1)
+      await page.goto(baseUrl);
+      await expect(page.locator("#status-badge")).toHaveText("hall");
+
+      // Open Control Center overlay before hot-reload arrives
+      await page.locator("#btn-control").click();
+      await expect(page.locator("#btn-control")).toHaveClass(/active/);
+
+      // Restart sim_bridge.py on the same port with a local app (reloadToken is STILL 1, but serverId changed!)
+      proc.kill("SIGTERM");
+      await new Promise((r) => proc.once("exit", r));
+      proc = spawn(
+        "python3",
+        [BRIDGE_SCRIPT, "--host", "127.0.0.1", "--port", String(port), "--board", "reterminal-d1001", "--app", BLOCKS_MPXSIM],
+        { cwd: REPO_ROOT, stdio: "pipe" },
+      );
+      await waitForHealth(baseUrl);
+
+      // Existing open tab must detect the new serverId, auto-load the app, dismiss Control Center, and run
+      await expect(page.locator("#toast-container")).toContainText("Hot-reloaded", { timeout: 10_000 });
+      await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 10_000 });
+      await expect(page.locator("#btn-control")).not.toHaveClass(/active/);
+    } finally {
+      proc.kill("SIGTERM");
+    }
+  });
 });

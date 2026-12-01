@@ -304,6 +304,49 @@ class VibeMcpAndWatcherTest(unittest.TestCase):
                 sw = client.switch_board("metalio-claw4")
                 self.assertTrue(sw["ok"])
                 self.assertEqual(client.health()["board"], "metalio-claw4")
+                self.assertTrue(client.health()["serverId"])
+            finally:
+                server.shutdown()
+
+    def test_cjk_font_pack_autodetect_and_session_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ascii_proj = Path(tmp) / "ascii-app"
+            (ascii_proj / "src").mkdir(parents=True)
+            (ascii_proj / "app.json").write_text('{"app_id":"local.ascii","title":"Hello"}', encoding="utf-8")
+            (ascii_proj / "src" / "main.cpp").write_text('const char* s = "Hello";', encoding="utf-8")
+            self.assertIsNone(sim_bridge._detect_default_cjk_font_pack(ascii_proj, "Hello"))
+
+            zh_proj = Path(tmp) / "zh-app"
+            (zh_proj / "src").mkdir(parents=True)
+            (zh_proj / "app.json").write_text('{"app_id":"local.zh","title":"微光温室"}', encoding="utf-8")
+            detected = sim_bridge._detect_default_cjk_font_pack(zh_proj, "微光温室")
+            self.assertIsNotNone(detected)
+            assert detected is not None
+            self.assertTrue(detected.name.endswith("zh-cn.bundle.bin"))
+
+            static_dir = Path(tmp) / "dist"
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            blocks = REPO_ROOT / "artifacts" / "apps" / "blocks.mpxsim"
+            server = sim_bridge.SimServer(
+                host="127.0.0.1",
+                port=0,
+                board="reterminal-d1001",
+                local_mpxsim=blocks,
+                static_root=static_dir,
+            )
+            thread = threading.Thread(target=server.httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with urllib.request.urlopen(f"{server.url}/api/sim/session.json", timeout=5) as resp:
+                    sess = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(sess["serverId"])
+                self.assertTrue(sess["hasLocalApp"])
+                self.assertEqual(len(sess["localAppSha256"]), 64)
+                with urllib.request.urlopen(f"{server.url}/api/sim/bridge/poll", timeout=5) as resp:
+                    poll = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(poll["serverId"], sess["serverId"])
+                self.assertEqual(poll["localAppSha256"], sess["localAppSha256"])
             finally:
                 server.shutdown()
 

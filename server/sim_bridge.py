@@ -324,6 +324,34 @@ def build_project_to_mpxsim(
     }
 
 
+def _file_sha256(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _detect_default_cjk_font_pack(project_dir: Path, title: str | None = None) -> Path | None:
+    """Return a bundled CJK language pack if the project contains CJK UI text."""
+    samples: list[str] = []
+    if title:
+        samples.append(title)
+    for rel in ("app.json", "src/main.cpp"):
+        cand = project_dir / rel
+        if cand.is_file():
+            try:
+                samples.append(cand.read_bytes()[:65536].decode("utf-8", errors="ignore"))
+            except OSError:
+                pass
+    joined = "\n".join(samples)
+    if not any("\u4e00" <= ch <= "\u9fff" for ch in joined):
+        return None
+    zh_pack = ARTIFACTS_ROOT / "fonts" / "micropixel.fonts.noto.zh-cn.bundle.bin"
+    return zh_pack.resolve() if zh_pack.is_file() else None
+
+
 class SimBridgeState:
     """Thread-safe shared state between the browser simulator tab, file watcher, and CLI/MCP."""
 
@@ -337,9 +365,11 @@ class SimBridgeState:
     ) -> None:
         self.lock = threading.Lock()
         self.build_lock = threading.Lock()
+        self.server_id = f"{os.getpid()}-{int(time.time() * 1000)}"
         self.board = board
         self.project_dir = project_dir.expanduser().resolve() if project_dir else None
         self.local_mpxsim = local_mpxsim.expanduser().resolve() if local_mpxsim else None
+        self.local_mpxsim_sha256 = _file_sha256(self.local_mpxsim)
         self.font_pack = font_pack.expanduser().resolve() if font_pack else None
         self.mp_root = mp_root.expanduser().resolve() if mp_root else None
         self.reload_token = 1
@@ -454,6 +484,7 @@ class SimBridgeState:
 
     def trigger_reload(self) -> int:
         with self.lock:
+            self.local_mpxsim_sha256 = _file_sha256(self.local_mpxsim)
             self.reload_token += 1
             token = self.reload_token
             self.build_state["reloadToken"] = token
@@ -473,6 +504,7 @@ class SimBridgeState:
                 target_proj = (project_dir.expanduser().resolve() if project_dir else self.project_dir)
                 if target_proj is None:
                     return {"ok": False, "error": "No project directory specified"}
+                prev_board = self.board
                 self.project_dir = target_proj
                 if board:
                     self.board = board
@@ -499,8 +531,12 @@ class SimBridgeState:
                 return {**res, "browserConnected": self.is_browser_connected()}
 
             mpxsim_path = Path(res["mpxsimPath"])
+            auto_font_pack = _detect_default_cjk_font_pack(target_proj, res.get("title"))
             with self.lock:
                 self.local_mpxsim = mpxsim_path
+                self.local_mpxsim_sha256 = res.get("mpxsimSha256") or _file_sha256(mpxsim_path)
+                if self.font_pack is None and auto_font_pack is not None:
+                    self.font_pack = auto_font_pack
                 self.reload_token += 1
                 token = self.reload_token
                 self.build_state = {
@@ -516,7 +552,10 @@ class SimBridgeState:
                 }
                 browser_connected = self.last_browser_seen_at > 0 and (now - self.last_browser_seen_at) <= 3.0
 
-            if board and browser_connected:
+            # Only push an explicit set_board command when the target board actually changed.
+            # Sending a redundant set_board on every rebuild tears down the DOM and restarts the Guest Worker
+            # right after hot-reload already launched it.
+            if board and board != prev_board and browser_connected:
                 self.enqueue_browser_command("set_board", {"board": board}, timeout=5.0)
 
             return {
@@ -601,20 +640,26 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
 
         def _send_json(self, data: Any, status: int = HTTPStatus.OK) -> None:
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            _add_isolation_headers(self)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.send_response(status)
+                _add_isolation_headers(self)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send_bytes(self, data: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
-            self.send_response(status)
-            _add_isolation_headers(self)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(status)
+                _add_isolation_headers(self)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -636,9 +681,11 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                         {
                             "ok": True,
                             "pid": os.getpid(),
+                            "serverId": state.server_id,
                             "board": state.board,
                             "projectDir": str(state.project_dir) if state.project_dir else None,
                             "hasLocalApp": state.local_mpxsim is not None and state.local_mpxsim.is_file(),
+                            "localAppSha256": state.local_mpxsim_sha256,
                             "browserConnected": seen_ago_ms is not None and seen_ago_ms <= 3000,
                             "lastBrowserSeenAgoMs": seen_ago_ms,
                             "reloadToken": state.reload_token,
@@ -657,14 +704,17 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
             if route == "/api/sim/session.json":
                 with state.lock:
                     has_local = state.local_mpxsim is not None and state.local_mpxsim.is_file()
+                    has_font = state.font_pack is not None and state.font_pack.is_file()
                     self._send_json(
                         {
+                            "serverId": state.server_id,
                             "board": state.board,
                             "projectDir": str(state.project_dir) if state.project_dir else None,
                             "hasLocalApp": has_local,
                             "localAppUrl": "/api/sim/local-app.mpxsim" if has_local else None,
-                            "hasFontPack": state.font_pack is not None and state.font_pack.is_file(),
-                            "fontPackUrl": "/api/sim/font-pack" if state.font_pack else None,
+                            "localAppSha256": state.local_mpxsim_sha256 if has_local else None,
+                            "hasFontPack": has_font,
+                            "fontPackUrl": "/api/sim/font-pack" if has_font else None,
                             "reloadToken": state.reload_token,
                             "buildState": dict(state.build_state),
                         }
@@ -713,11 +763,16 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                 state.mark_browser_seen()
                 with state.lock:
                     has_local = state.local_mpxsim is not None and state.local_mpxsim.is_file()
+                    has_font = state.font_pack is not None and state.font_pack.is_file()
                     payload = {
+                        "serverId": state.server_id,
                         "commands": state.drain_commands(),
                         "reloadToken": state.reload_token,
                         "hasLocalApp": has_local,
                         "localAppUrl": "/api/sim/local-app.mpxsim" if has_local else None,
+                        "localAppSha256": state.local_mpxsim_sha256 if has_local else None,
+                        "hasFontPack": has_font,
+                        "fontPackUrl": "/api/sim/font-pack" if has_font else None,
                         "buildState": dict(state.build_state),
                         "board": state.board,
                     }
