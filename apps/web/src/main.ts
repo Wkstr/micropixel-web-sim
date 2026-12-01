@@ -117,15 +117,15 @@ interface AppCatalogEntry {
 }
 
 const APP_BADGE_META: Record<string, { icon: string; tag: string; accent: string }> = {
-  blocks: { icon: "▦", tag: "Game", accent: "#f59e0b" },
-  snake: { icon: "◈", tag: "Game", accent: "#84cc16" },
-  "jump-jump": { icon: "▲", tag: "Game", accent: "#06b6d4" },
-  "maze-evil": { icon: "⬡", tag: "3D", accent: "#ef4444" },
-  "tomb-explorer": { icon: "❖", tag: "3D", accent: "#a855f7" },
-  "gravity-balls": { icon: "◉", tag: "IMU", accent: "#3b82f6" },
-  tilt: { icon: "◎", tag: "IMU", accent: "#14b8a6" },
-  "sdk-demo": { icon: "✦", tag: "Demo", accent: "#6366f1" },
-  "chinese-demo": { icon: "文", tag: "i18n", accent: "#ec4899" },
+  blocks: { icon: "▦", tag: "Game", accent: "#d97706" },
+  snake: { icon: "◈", tag: "Game", accent: "#65a30d" },
+  "jump-jump": { icon: "▲", tag: "Game", accent: "#0891b2" },
+  "maze-evil": { icon: "⬡", tag: "3D", accent: "#dc2626" },
+  "tomb-explorer": { icon: "❖", tag: "3D", accent: "#b45309" },
+  "gravity-balls": { icon: "◉", tag: "IMU", accent: "#2563eb" },
+  tilt: { icon: "◎", tag: "IMU", accent: "#0d6e66" },
+  "sdk-demo": { icon: "✦", tag: "Demo", accent: "#0284c7" },
+  "chinese-demo": { icon: "文", tag: "i18n", accent: "#be123c" },
 };
 
 const params = new URLSearchParams(location.search);
@@ -218,34 +218,50 @@ function t(key: HostMessageKey, params?: Record<string, string | number>): strin
 
 const root = document.getElementById("app")!;
 root.innerHTML = `
-  <header class="toolbar">
-    <span id="brand-label" class="brand">MicroPixel Sim</span>
-    <select id="board-select" title="Board Profile"></select>
-    <select id="app-select" title="Built-in Apps"><option value="">-- Built-in Apps --</option></select>
-    <label id="lbl-open-app" class="btn" title="Open .wasm, .mpxsim, or hardware .bundle.bin">
-      <span id="lbl-open-app-text">Open App</span>
-      <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip,.bin,.mpk" hidden />
-    </label>
-    <button id="btn-deploy" title="Compile AOT bundle and deploy simulated app directly to USB MicroPixel hardware">Deploy</button>
-    <label id="lbl-cjk-font" class="btn" title="Override system language font with a local .bundle.bin or .ttf file">
-      <span id="lbl-cjk-font-text">Font Pack</span>
-      <input id="file-font" type="file" accept=".ttf,.bin" hidden />
-    </label>
-    <select id="locale-select" title="Simulator UI Language">
-      <option value="en">English</option>
-      <option value="zh-CN">简体中文</option>
-    </select>
-    <button id="btn-home" title="Return to App Hall (suspends running app on D1001)">Home</button>
-    <button id="btn-control" title="Toggle D1001 Control Center (or swipe down from top edge)" hidden>Control</button>
-    <button id="btn-suspend">Suspend</button>
-    <button id="btn-reset">Reset</button>
-    <button id="btn-screenshot">PNG</button>
-    <button id="btn-record">Rec 60fps</button>
-    <button id="btn-mute">Mute</button>
-    <button id="btn-peripherals" class="active">Peripherals</button>
-    <button id="btn-help" title="Shortcuts & Gestures (?)">?</button>
-    <span id="mode-badge" class="badge">init</span>
-    <span id="status-badge" class="badge">idle</span>
+  <header class="toolbar" role="banner">
+    <div class="tb-group tb-brand-group">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span id="brand-label" class="brand">MicroPixel Sim</span>
+    </div>
+    <span class="tb-divider" aria-hidden="true"></span>
+    <div class="tb-group tb-target-group">
+      <select id="board-select" title="Board Profile" aria-label="Board Profile"></select>
+      <select id="app-select" title="Built-in Apps" aria-label="Built-in Apps"><option value="">-- Built-in Apps --</option></select>
+    </div>
+    <span class="tb-divider" aria-hidden="true"></span>
+    <div class="tb-group tb-io-group">
+      <label id="lbl-open-app" class="btn" title="Open .wasm, .mpxsim, or hardware .bundle.bin">
+        <span id="lbl-open-app-text">Open App</span>
+        <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip,.bin,.mpk" hidden />
+      </label>
+      <button id="btn-deploy" class="btn-primary-action" title="Compile AOT bundle and deploy simulated app directly to USB MicroPixel hardware">Deploy</button>
+      <label id="lbl-cjk-font" class="btn" title="Override system language font with a local .bundle.bin or .ttf file">
+        <span id="lbl-cjk-font-text">Font Pack</span>
+        <input id="file-font" type="file" accept=".ttf,.bin" hidden />
+      </label>
+    </div>
+    <span class="tb-divider" aria-hidden="true"></span>
+    <div class="tb-group tb-device-group">
+      <button id="btn-home" title="Return to App Hall (suspends running app on D1001)">Home</button>
+      <button id="btn-control" title="Toggle D1001 Control Center (or swipe down from top edge)" hidden>Control</button>
+      <button id="btn-suspend">Suspend</button>
+      <button id="btn-reset">Reset</button>
+      <button id="btn-screenshot">PNG</button>
+      <button id="btn-record">Rec 60fps</button>
+      <button id="btn-mute">Mute</button>
+    </div>
+    <div class="tb-group tb-utility-group">
+      <select id="locale-select" title="Simulator UI Language" aria-label="Simulator UI Language">
+        <option value="en">English</option>
+        <option value="zh-CN">简体中文</option>
+      </select>
+      <button id="btn-peripherals" class="active">Peripherals</button>
+      <button id="btn-help" class="btn-icon" title="Shortcuts & Gestures (?)" aria-label="Shortcuts & Gestures">?</button>
+      <div class="tb-status-cluster">
+        <span id="mode-badge" class="badge">init</span>
+        <span id="status-badge" class="badge">idle</span>
+      </div>
+    </div>
   </header>
   <div id="bridge-banner" class="bridge-banner hidden" role="status" aria-live="polite"></div>
   <main class="workspace">
@@ -256,14 +272,17 @@ root.innerHTML = `
     <aside id="side-panel" class="side-panel"></aside>
   </main>
   <section id="devtools" class="devtools collapsed">
+    <div id="devtools-resizer" class="devtools-resizer" aria-hidden="true"></div>
     <div class="devtools-header">
-      <button id="btn-devtools-toggle" class="btn-sm">▲ DevTools</button>
-      <button class="tab active" data-tab="console">Console</button>
-      <button class="tab" data-tab="trace">ABI Trace</button>
-      <button class="tab" data-tab="graphics">Graphics & Perf</button>
-      <button class="tab" data-tab="quotas">Quotas & Diag</button>
-      <button class="tab" data-tab="serial">USB Device</button>
-      <span id="fps-pill" class="badge" style="margin-left:auto;">0 FPS</span>
+      <button id="btn-devtools-toggle" class="btn-sm dt-toggle-btn">▲ DevTools</button>
+      <div class="dt-tabs" role="tablist">
+        <button class="tab active" data-tab="console" role="tab">Console</button>
+        <button class="tab" data-tab="trace" role="tab">ABI Trace</button>
+        <button class="tab" data-tab="graphics" role="tab">Graphics & Perf</button>
+        <button class="tab" data-tab="quotas" role="tab">Quotas & Diag</button>
+        <button class="tab" data-tab="serial" role="tab">USB Device</button>
+      </div>
+      <span id="fps-pill" class="badge fps-pill">0 FPS</span>
     </div>
     <div id="devtools-body" class="devtools-body"></div>
   </section>
@@ -277,7 +296,7 @@ root.innerHTML = `
     </div>
   </div>
   <div id="deploy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deploy-modal-title">
-    <div class="modal-card">
+    <div class="modal-card modal-card--wide">
       <div class="modal-header">
         <h3 id="deploy-modal-title">Deploy to Real Hardware</h3>
         <button id="btn-deploy-close" class="btn-sm" type="button">Close</button>
@@ -1012,6 +1031,7 @@ deployModal.onclick = (ev) => {
 
 function applyHostI18n(rerenderPanels = true): void {
   hostLang = resolveHostLang(localeSelect.value || "en");
+  document.documentElement.lang = hostLang === "zh" ? "zh-CN" : "en";
   brandLabel.textContent = t("brand");
   boardSelect.title = t("boardTitle");
   appSelect.title = t("appsTitle");
@@ -2397,16 +2417,16 @@ function renderPeripheralsPanel(): void {
 
     <div class="card">
       <h4>${escapeHtml(t("keysDpad"))}</h4>
-      <div class="btn-grid">
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_BACK}">${escapeHtml(t("keyBack"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_UP}">${escapeHtml(t("keyUp"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_MENU}">${escapeHtml(t("keyMenu"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_LEFT}">${escapeHtml(t("keyLeft"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_CONFIRM}">${escapeHtml(t("keyOk"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_RIGHT}">${escapeHtml(t("keyRight"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST}">X</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_DOWN}">${escapeHtml(t("keyDown"))}</button>
-        <button class="btn-sm" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH}">A</button>
+      <div class="btn-grid dpad-grid">
+        <button class="btn-sm dpad-util" data-key="${KeyCode.MICROPIXEL_KEY_BACK}">${escapeHtml(t("keyBack"))}</button>
+        <button class="btn-sm dpad-dir" data-key="${KeyCode.MICROPIXEL_KEY_UP}">${escapeHtml(t("keyUp"))}</button>
+        <button class="btn-sm dpad-util" data-key="${KeyCode.MICROPIXEL_KEY_MENU}">${escapeHtml(t("keyMenu"))}</button>
+        <button class="btn-sm dpad-dir" data-key="${KeyCode.MICROPIXEL_KEY_LEFT}">${escapeHtml(t("keyLeft"))}</button>
+        <button class="btn-sm dpad-ok" data-key="${KeyCode.MICROPIXEL_KEY_CONFIRM}">${escapeHtml(t("keyOk"))}</button>
+        <button class="btn-sm dpad-dir" data-key="${KeyCode.MICROPIXEL_KEY_RIGHT}">${escapeHtml(t("keyRight"))}</button>
+        <button class="btn-sm dpad-util" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_WEST}">X</button>
+        <button class="btn-sm dpad-dir" data-key="${KeyCode.MICROPIXEL_KEY_DOWN}">${escapeHtml(t("keyDown"))}</button>
+        <button class="btn-sm dpad-util" data-key="${KeyCode.MICROPIXEL_KEY_GAMEPAD_SOUTH}">A</button>
       </div>
     </div>
 
@@ -3371,22 +3391,22 @@ function renderDevtools(): void {
     const msSeries = perfHistory.map((p) => p.frameMs);
     devtoolsBody.innerHTML = `
       <div class="quota-grid">
-        <div class="quota-item"><strong>${escapeHtml(t("metricMode"))}</strong><div class="quota-val">${g?.mode ?? "none"}</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricFps"))}</strong><div class="quota-val">${g?.fps ?? 0}</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricFrames"))}</strong><div class="quota-val">${g?.frameCount ?? 0}</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricRenderCost"))}</strong><div class="quota-val">${renderMs.toFixed(2)} ms</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricWorkerBusy"))}</strong><div class="quota-val">${busyPct}%</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricEstP4Cpu"))}</strong><div class="quota-val">~${estP4Pct}%</div></div>
-        <div class="quota-item"><strong>${escapeHtml(t("metricDamage"))}</strong><div class="quota-val">${g?.lastDamageCount ?? 0}</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricMode"))}</span><div class="quota-val">${g?.mode ?? "none"}</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricFps"))}</span><div class="quota-val">${g?.fps ?? 0}</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricFrames"))}</span><div class="quota-val">${g?.frameCount ?? 0}</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricRenderCost"))}</span><div class="quota-val">${renderMs.toFixed(2)} ms</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricWorkerBusy"))}</span><div class="quota-val">${busyPct}%</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricEstP4Cpu"))}</span><div class="quota-val">~${estP4Pct}%</div></div>
+        <div class="quota-item"><span class="metric-label">${escapeHtml(t("metricDamage"))}</span><div class="quota-val">${g?.lastDamageCount ?? 0}</div></div>
       </div>
       <div class="sparkline-grid">
         <div class="sparkline-card">
           <div class="sparkline-head"><span>${escapeHtml(t("fpsHistory"))}</span><strong>${g?.fps ?? 0} FPS</strong></div>
-          ${renderSparklineSvg(fpsSeries, 60, "#0f766e")}
+          ${renderSparklineSvg(fpsSeries, 60, "#0d6e66")}
         </div>
         <div class="sparkline-card">
           <div class="sparkline-head"><span>${escapeHtml(t("frameTimeHistory"))}</span><strong>${renderMs.toFixed(2)} ms</strong></div>
-          ${renderSparklineSvg(msSeries, 16.67, "#d97706")}
+          ${renderSparklineSvg(msSeries, 16.67, "#b45309")}
         </div>
       </div>
       <div class="perf-note">${escapeHtml(t("cpuDiffNote"))}</div>
@@ -3944,6 +3964,39 @@ devtools.querySelectorAll<HTMLButtonElement>(".tab").forEach((btn) => {
     }
   };
 });
+
+// Drag-to-resize DevTools drawer height
+const devtoolsResizer = document.getElementById("devtools-resizer");
+if (devtoolsResizer) {
+  let resizing = false;
+  let startY = 0;
+  let startHeight = 252;
+  devtoolsResizer.addEventListener("pointerdown", (ev) => {
+    if (devtoolsCollapsed) return;
+    resizing = true;
+    startY = ev.clientY;
+    startHeight = devtools.getBoundingClientRect().height;
+    devtools.classList.add("resizing");
+    devtoolsResizer.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+  devtoolsResizer.addEventListener("pointermove", (ev) => {
+    if (!resizing) return;
+    const maxH = Math.max(220, Math.floor(window.innerHeight * 0.62));
+    const nextH = Math.max(168, Math.min(maxH, Math.round(startHeight + (startY - ev.clientY))));
+    devtools.style.setProperty("--dt-height", `${nextH}px`);
+  });
+  const endResize = (ev: PointerEvent) => {
+    if (!resizing) return;
+    resizing = false;
+    devtools.classList.remove("resizing");
+    if (devtoolsResizer.hasPointerCapture(ev.pointerId)) {
+      devtoolsResizer.releasePointerCapture(ev.pointerId);
+    }
+  };
+  devtoolsResizer.addEventListener("pointerup", endResize);
+  devtoolsResizer.addEventListener("pointercancel", endResize);
+}
 
 // Keyboard -> standard MicroPixel semantic key mapping
 const keyMap: Record<string, number> = {
