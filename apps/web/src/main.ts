@@ -247,6 +247,7 @@ root.innerHTML = `
     <span id="mode-badge" class="badge">init</span>
     <span id="status-badge" class="badge">idle</span>
   </header>
+  <div id="bridge-banner" class="bridge-banner hidden" role="status" aria-live="polite"></div>
   <main class="workspace">
     <section id="stage" class="stage" data-drag-label="Drop .wasm / .mpxsim to install, or .ttf / .cbin CJK font">
       <div id="device-shell" class="device-shell"></div>
@@ -310,6 +311,82 @@ const modeBadge = document.getElementById("mode-badge") as HTMLSpanElement;
 const statusBadge = document.getElementById("status-badge") as HTMLSpanElement;
 const stage = document.getElementById("stage") as HTMLElement;
 const toastContainer = document.getElementById("toast-container") as HTMLElement;
+const bridgeBanner = document.getElementById("bridge-banner") as HTMLElement;
+
+type BridgeBannerMode = "hidden" | "building" | "iterating" | "error" | "disconnected" | "ready";
+let bridgeBannerMode: BridgeBannerMode = "hidden";
+let bridgeBannerDetail = "";
+let bridgeBannerDismissedReady = false;
+let lastRenderedBridgeBannerKey = "";
+
+function renderBridgeBanner(force = false): void {
+  const mode = bridgeBannerMode;
+  const renderKey = `${mode}:${hostLang}:${bridgeBannerDetail}`;
+  if (!force && renderKey === lastRenderedBridgeBannerKey) return;
+  lastRenderedBridgeBannerKey = renderKey;
+
+  if (mode === "hidden") {
+    bridgeBanner.className = "bridge-banner hidden";
+    bridgeBanner.innerHTML = "";
+    return;
+  }
+
+  let message = "";
+  if (mode === "building") {
+    message = t("bridgeAgentBuilding");
+  } else if (mode === "iterating") {
+    message = t("bridgeAgentIterating");
+  } else if (mode === "error") {
+    message = t("bridgeBuildError", { err: bridgeBannerDetail || "Build failed" });
+  } else if (mode === "disconnected") {
+    message = t("bridgeDisconnected");
+  } else {
+    message = t("bridgeReady");
+  }
+
+  bridgeBanner.className = `bridge-banner state-${mode}`;
+  bridgeBanner.innerHTML = "";
+
+  const dot = document.createElement("span");
+  dot.className = "bridge-banner-dot";
+  const textEl = document.createElement("span");
+  textEl.className = "bridge-banner-text";
+  textEl.textContent = message;
+  textEl.title = message;
+
+  const actions = document.createElement("div");
+  actions.className = "bridge-banner-actions";
+
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "bridge-banner-btn";
+  refreshBtn.textContent = t("bridgeRefresh");
+  refreshBtn.onclick = () => window.location.reload();
+  actions.appendChild(refreshBtn);
+
+  if (mode === "ready") {
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "bridge-banner-dismiss";
+    dismissBtn.textContent = "×";
+    dismissBtn.title = t("bridgeDismiss");
+    dismissBtn.setAttribute("aria-label", t("bridgeDismiss"));
+    dismissBtn.onclick = () => {
+      bridgeBannerDismissedReady = true;
+      bridgeBannerMode = "hidden";
+      renderBridgeBanner(true);
+    };
+    actions.appendChild(dismissBtn);
+  }
+
+  bridgeBanner.append(dot, textEl, actions);
+}
+
+function setBridgeBannerState(mode: BridgeBannerMode, detail = ""): void {
+  bridgeBannerMode = mode;
+  bridgeBannerDetail = detail;
+  renderBridgeBanner();
+}
 const deviceShell = document.getElementById("device-shell") as HTMLElement;
 const sidePanel = document.getElementById("side-panel") as HTMLElement;
 const devtools = document.getElementById("devtools") as HTMLElement;
@@ -851,6 +928,7 @@ function applyHostI18n(rerenderPanels = true): void {
 
   if (!helpModal.classList.contains("hidden")) renderHelpModal();
   if (!deployModal.classList.contains("hidden")) renderDeployModal();
+  renderBridgeBanner(true);
   if (rerenderPanels) {
     renderAppSelect();
     renderLauncher();
@@ -3990,6 +4068,23 @@ async function init(): Promise<void> {
         let lastBuildUpdatedAt = sess.buildState?.updatedAt ?? 0;
         let lastSentLogSeq = 0;
         let bridgePollBusy = false;
+        const AGENT_ACTIVE_WINDOW_MS = 20_000;
+        let lastAgentActivityAt = 0;
+        let consecutivePollErrors = 0;
+        let sawBridgeWorkflow = Boolean(sess.hasLocalApp || (sess.buildState?.status && sess.buildState.status !== "idle"));
+
+        if (sess.buildState?.status === "building") {
+          lastAgentActivityAt = Date.now();
+          setBridgeBannerState("building");
+        } else if (sess.buildState?.status === "error") {
+          const firstLine = (sess.buildState.error || "Build failed").split("\n").find((l) => l.trim().length > 0) || "Build failed";
+          setBridgeBannerState("error", firstLine.slice(0, 120));
+        } else if (sess.buildState?.updatedAt && Date.now() / 1000 - sess.buildState.updatedAt < AGENT_ACTIVE_WINDOW_MS / 1000) {
+          lastAgentActivityAt = Math.round(sess.buildState.updatedAt * 1000);
+          setBridgeBannerState("iterating");
+        } else if (sess.hasLocalApp) {
+          setBridgeBannerState("ready");
+        }
 
         const sleepMs = (ms: number) => new Promise<void>((r) => window.setTimeout(r, Math.max(0, Math.min(ms, 10_000))));
 
@@ -4032,7 +4127,15 @@ async function init(): Promise<void> {
             }
 
             const pollResp = await fetchWithTimeout("/api/sim/bridge/poll", { cache: "no-store" }, 4000);
-            if (!pollResp.ok) return;
+            if (!pollResp.ok) {
+              consecutivePollErrors++;
+              if (sawBridgeWorkflow && consecutivePollErrors >= 4) {
+                bridgeBannerDismissedReady = false;
+                setBridgeBannerState("disconnected");
+              }
+              return;
+            }
+            consecutivePollErrors = 0;
             const pollData = (await pollResp.json()) as {
               serverId?: string;
               commands?: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
@@ -4046,16 +4149,6 @@ async function init(): Promise<void> {
               buildState?: { status?: string; updatedAt?: number; error?: string | null; appId?: string | null; title?: string | null; buildMs?: number };
             };
 
-            // Notify build errors cleanly without breaking the running frame
-            const bs = pollData.buildState;
-            if (bs && bs.status === "error" && bs.updatedAt && bs.updatedAt !== lastBuildUpdatedAt) {
-              lastBuildUpdatedAt = bs.updatedAt;
-              const firstLine = (bs.error || "Build failed").split("\n").find((l) => l.trim().length > 0) || "Build failed";
-              showToast(`Build error: ${firstLine.slice(0, 120)}`, "err");
-            } else if (bs && bs.updatedAt) {
-              lastBuildUpdatedAt = bs.updatedAt;
-            }
-
             const commands = pollData.commands ?? [];
             const hasExplicitReloadCmd = commands.some((c) => c.type === "reload");
             const nextReloadKey = makeReloadKey(pollData.serverId, pollData.reloadToken, pollData.localAppSha256);
@@ -4064,6 +4157,40 @@ async function init(): Promise<void> {
                 pollData.localAppUrl &&
                 (hasExplicitReloadCmd || (nextReloadKey !== lastReloadKey && nextReloadKey !== lastFailedReloadKey)),
             );
+
+            // Notify build errors cleanly without breaking the running frame, and update live Agent banner
+            const bs = pollData.buildState;
+            const buildChanged = Boolean(bs?.updatedAt && bs.updatedAt !== lastBuildUpdatedAt);
+            const firstBuildErr =
+              bs && bs.status === "error"
+                ? ((bs.error || "Build failed").split("\n").find((l) => l.trim().length > 0) || "Build failed").slice(0, 120)
+                : "";
+            if (bs && bs.status === "error" && buildChanged) {
+              lastBuildUpdatedAt = bs.updatedAt!;
+              showToast(`Build error: ${firstBuildErr}`, "err");
+            } else if (bs && bs.updatedAt) {
+              lastBuildUpdatedAt = bs.updatedAt;
+            }
+
+            if (pollData.hasLocalApp || commands.length > 0 || (bs?.status && bs.status !== "idle")) {
+              sawBridgeWorkflow = true;
+            }
+            if (bs?.status === "building" || shouldHotReload || commands.length > 0 || (buildChanged && bs?.status === "ok")) {
+              lastAgentActivityAt = Date.now();
+              bridgeBannerDismissedReady = false;
+            }
+            if (bs?.status === "building") {
+              setBridgeBannerState("building");
+            } else if (bs?.status === "error") {
+              bridgeBannerDismissedReady = false;
+              setBridgeBannerState("error", firstBuildErr);
+            } else if (lastAgentActivityAt > 0 && Date.now() - lastAgentActivityAt < AGENT_ACTIVE_WINDOW_MS) {
+              setBridgeBannerState("iterating");
+            } else if (sawBridgeWorkflow) {
+              setBridgeBannerState(bridgeBannerDismissedReady ? "hidden" : "ready");
+            } else {
+              setBridgeBannerState("hidden");
+            }
 
             // Load bridge-provided font pack if it became available after initial page load (e.g. CJK auto-detect)
             if (pollData.hasFontPack && pollData.fontPackUrl && !loadedBridgeFontPack) {
@@ -4277,7 +4404,11 @@ async function init(): Promise<void> {
               }
             }
           } catch {
-            // Ignore transient local bridge poll errors
+            consecutivePollErrors++;
+            if (sawBridgeWorkflow && consecutivePollErrors >= 4) {
+              bridgeBannerDismissedReady = false;
+              setBridgeBannerState("disconnected");
+            }
           } finally {
             bridgePollBusy = false;
           }

@@ -230,6 +230,15 @@ const MESSAGES = {
     deployStageDone: "Deployed {appId} ({kib} KiB) to {board}!",
     deployExported: "Exported {name} ({kib} KiB)",
     deployNoApps: "No app selected to deploy",
+
+    // Live Agent Bridge banner
+    bridgeAgentBuilding: "Agent is rebuilding & tuning — screen will auto-reload. Wait before testing; refresh if it stalls.",
+    bridgeAgentIterating: "Agent is actively tuning & testing — screen may auto-reload. Wait for handoff before manual testing; refresh or reopen if it freezes.",
+    bridgeBuildError: "Latest build failed (keeping previous build while Agent fixes): {err}",
+    bridgeDisconnected: "Disconnected from local simulator bridge or page stalled — please refresh or reopen.",
+    bridgeReady: "Local live bridge ready — safe to test manually.",
+    bridgeRefresh: "Refresh Page",
+    bridgeDismiss: "Dismiss",
   },
   zh: {
     brand: "MicroPixel 模拟器",
@@ -452,6 +461,15 @@ const MESSAGES = {
     deployStageDone: "已成功部署 {appId}（{kib} KiB）到 {board}！",
     deployExported: "已导出真机包 {name}（{kib} KiB）",
     deployNoApps: "请先选择一个要部署的应用",
+
+    // Live Agent Bridge banner
+    bridgeAgentBuilding: "Agent 正在编译调优中，画面将自动重载——请暂勿手动测试，如卡顿或死机请刷新页面。",
+    bridgeAgentIterating: "Agent 正在调试与自检中，画面可能会自动重载——建议等交付后再手动测试，如死机请刷新或重进页面。",
+    bridgeBuildError: "最新编译失败（保留上一版画面，等待 Agent 修复）：{err}",
+    bridgeDisconnected: "与本地模拟器服务断开或页面无响应，请刷新页面或重新打开。",
+    bridgeReady: "本地联调已就绪，可自由手动测试。",
+    bridgeRefresh: "刷新页面",
+    bridgeDismiss: "隐藏",
   },
 } as const;
 

@@ -531,13 +531,18 @@ class SimBridgeState:
                 return {**res, "browserConnected": self.is_browser_connected()}
 
             mpxsim_path = Path(res["mpxsimPath"])
+            new_sha = res.get("mpxsimSha256") or _file_sha256(mpxsim_path)
             auto_font_pack = _detect_default_cjk_font_pack(target_proj, res.get("title"))
             with self.lock:
+                prev_sha = self.local_mpxsim_sha256
+                prev_had_app = self.local_mpxsim is not None
                 self.local_mpxsim = mpxsim_path
-                self.local_mpxsim_sha256 = res.get("mpxsimSha256") or _file_sha256(mpxsim_path)
+                self.local_mpxsim_sha256 = new_sha
                 if self.font_pack is None and auto_font_pack is not None:
                     self.font_pack = auto_font_pack
-                self.reload_token += 1
+                artifact_changed = force or (not prev_had_app) or (new_sha != prev_sha)
+                if artifact_changed:
+                    self.reload_token += 1
                 token = self.reload_token
                 self.build_state = {
                     "status": "ok",
