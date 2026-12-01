@@ -2,7 +2,7 @@
 
 This repository provides a browser & headless simulator, an in-browser RISC-V AOT compiler (`wamrc-riscv32.wasm`), and a zero-config Vibe Coding toolchain for building **MicroPixel C++23 Guest WebAssembly apps** without requiring physical hardware during development.
 
-Read `skills/micropixel-vibe-coding/SKILL.md` for full SDK rules and the visual verification loop.
+Read `.agents/skills/micropixel-vibe-coding/SKILL.md` (mirrored at `skills/micropixel-vibe-coding/SKILL.md`) for full SDK rules and the visual verification loop. Project-level MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`) are pre-wired to `server/vibe_mcp.py`, while `scripts/vibe.py` works out of the box in any session without MCP.
 
 ## Default Vibe Coding Workflow (Zero-Setup CLI)
 
@@ -34,4 +34,5 @@ When a user asks you to build a MicroPixel app using this repository:
    - Check `python3 scripts/vibe.py logs` for runtime errors, ABI warnings, or panics, and fix issues iteratively until clean.
 6. **Deliver & ask before flashing**:
    - Report the built `.mpxsim` path, the live browser preview URL (`http://127.0.0.1:4178`), verified behaviors/screenshots, and any unverified physical hardware items (e.g., speaker loudness, physical IMU feel).
+   - **Remote SSH preview & flashing**: if running on a remote SSH server, remind the user to forward the local port (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 user@host`) and open `http://127.0.0.1:4178/` in their local Chrome/Edge (required for secure-context `SharedArrayBuffer` and local USB Web Serial).
    - Ask whether the user wants to flash to real hardware; never flash without confirmation. For RISC-V boards (D1001 / Claw4 / Tab5 / P4C5 / Mosaico), the user can click **Deploy / 部署到真机** right in the browser toolbar to compile AOT in-browser (`wamrc-riscv32.wasm`) and flash via Web Serial.

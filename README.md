@@ -115,6 +115,11 @@ Connect local AI coding agents directly to the simulator for a hardware-free loo
    python3 server/sim_bridge.py --project /path/to/my-app --watch --open
    ```
    When happy with the preview, click **Deploy** in the simulator toolbar to lazily load `wamrc-riscv32.wasm` in-browser (cached in Cache Storage) and flash directly over Web Serial to RISC-V hardware (D1001 / Claw4 / Tab5 / P4C5 / Mosaico).
+4. **Remote SSH Preview & Web Serial Flashing**: If running the agent/simulator on a remote SSH server, forward port `4178` from your local computer:
+   ```bash
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 USER@HOST
+   ```
+   Then open `http://127.0.0.1:4178/` in your local Chrome / Edge for both live preview and local USB Web Serial flashing (project-level `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `CLAUDE.md`, and `.agents/skills/` are pre-wired in the repo).
 
 ### Tests
 

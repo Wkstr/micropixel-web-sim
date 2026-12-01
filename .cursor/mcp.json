@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "micropixel-sim": {
+      "command": "python3",
+      "args": ["server/vibe_mcp.py"]
+    }
+  }
+}

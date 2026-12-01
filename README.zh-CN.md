@@ -115,6 +115,11 @@ pnpm run dev
    python3 server/sim_bridge.py --project /path/to/my-app --watch --open
    ```
    预览满意后，点击浏览器顶栏 **部署到真机**，页面将按需懒加载纯浏览器 `wamrc-riscv32.wasm`（支持 Cache Storage 离线缓存）并经 Web Serial 直接刷入 RISC-V 开发板（D1001 / Claw4 / Tab5 / P4C5 / Mosaico）。
+4. **远程 SSH 开发预览与刷机**：如果 AI 和模拟器跑在远程 Linux/SSH 服务器上，在本地电脑执行端口转发：
+   ```bash
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 USER@HOST
+   ```
+   随后在本地 Chrome / Edge 打开 `http://127.0.0.1:4178/`，即可同时获得本地实时预览和本机 USB Web Serial 一键刷机能力（仓库已内置 `.mcp.json`、`.cursor/mcp.json`、`.codex/config.toml`、`CLAUDE.md` 与 `.agents/skills/` 自动发现配置）。
 
 ### 运行测试
 

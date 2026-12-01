@@ -7,7 +7,7 @@ description: Create, iteratively preview, visually verify, and prepare MicroPixe
 
 Use this skill whenever a user wants to create, edit, debug, or polish a MicroPixel app (Seeed reTerminal D1001, Metalio-Claw4, M5Stack Tab5, KSDIY P4C5, ESP-Mosaico, SenseCAP Watcher, ESP32-S3-BOX-3, etc.) without needing physical hardware during development.
 
-## Tooling Modes (Zero-Config CLI First, MCP Optional)
+## Tooling Modes (Zero-Config CLI First, Auto-Discovered MCP Included)
 
 - **Default (works immediately in any agent session with zero setup)**: use `python3 scripts/vibe.py <command>`:
   - `setup` — auto-prepares Node build, official MicroPixel Guest SDK, and WASI-SDK 33 (no local `wamrc` required)
@@ -17,7 +17,7 @@ Use this skill whenever a user wants to create, edit, debug, or polish a MicroPi
   - `interact --ops '<json>' --out <png>` — inject `tap`, `swipe`, `key`, `imu`, `wait` and save the resulting screenshot
   - `board <board-id> --out <png>` — switch board live and capture a screenshot
   - `screenshot --out <png>` / `logs` — capture frame or read logs/panic diagnostics
-- **Optional MCP mode**: if the `micropixel-sim` MCP server (`server/vibe_mcp.py`) is registered in the agent, you may call the equivalent `micropixel_*` MCP tools directly (which return inline PNG images).
+- **Project-level MCP mode**: `.mcp.json`, `.cursor/mcp.json`, and `.codex/config.toml` pre-register `micropixel-sim` (`server/vibe_mcp.py`). If those MCP tools are active in your session, you may call `micropixel_*` directly (which return inline PNG images).
 
 ## Seamless Vibe Coding Loop
 
@@ -46,4 +46,5 @@ Always execute this loop autonomously—never ask the user to manually compile, 
    - Inspect `logs` to confirm zero panics or ABI errors.
 6. **Hand off cleanly (never auto-flash)**:
    - Share the `.mpxsim` path, live simulator URL (`http://127.0.0.1:4178`), test summary, and unverified hardware items.
+   - If the session is running on a remote SSH host, remind the user to forward port `4178` locally (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 user@host`) and open `http://127.0.0.1:4178/` in their local Chrome/Edge so both live preview and local USB Web Serial flashing work cleanly.
    - Ask if the user wants to flash to real hardware; remind them that for RISC-V boards (D1001 / Claw4 / Tab5 / P4C5 / Mosaico) they can click **Deploy / 部署到真机** right in the browser toolbar for zero-server in-browser `wamrc-riscv32.wasm` AOT compilation + Web Serial flashing.
