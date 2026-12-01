@@ -35,6 +35,7 @@ Always execute this loop autonomously—never ask the user to manually compile, 
      - Use `Scene` + `ui::FlexContainer` / `ui::TextButton` / `ui::Label` for UI and 2D apps; use `HostSurface` + `RasterDrawList` for full-screen 2.5D/3D raster games.
      - Always query `const auto info = app.graphics().info();` at runtime and keep interactive controls inside `safe_inset_left/right/top/bottom` so rounded/circular screens (Mosaico `24px`, Watcher `60px`) never clip content.
      - Handle `kResourceExhausted` from `ui::FlexContainer` / `GridContainer` gracefully by falling back to shorter labels or tighter spacing.
+     - Never pass an empty string `""` to `CreateLabel` or `SetText` (even on hidden nodes or hidden containers): the Host validates the entire scene tree and rejects `text_length == 0` with `INVALID_ARGUMENT`, which makes `renderer.Present(scene)` fail and leaves the screen black. Use a non-empty placeholder (e.g. `" "` or `"-"`) plus `SetVisible(false)` instead, and always check/log `renderer.Present(scene)` errors.
      - Reuse SDK helpers (`math.hpp`, `XorShift32`, `CyclicPool`, `FixedString`, `ToneSequencer`, `TiltFilter`, `KVStore`) instead of duplicating them.
      - For Chinese UI, verify font glyph coverage in actual rendered screenshots.
 4. **Build, hot-reload, and visually inspect**:

@@ -139,6 +139,14 @@ const MAX_RASTER_BYTES = 32 * 1024;
 const MAX_TEXT_BYTES = 1024;
 const MAX_SURFACE_BUFFERS = 3;
 
+const STATUS_NAMES: ReadonlyMap<number, string> = new Map(
+  Object.entries(Status).map(([name, code]) => [code, name]),
+);
+
+function formatStatusCode(code: number): string {
+  return STATUS_NAMES.get(code) ?? "UNKNOWN_STATUS";
+}
+
 export class MicroPixelHost {
   readonly board: BoardProfile;
   readonly core: CoreWasmBridge;
@@ -191,6 +199,7 @@ export class MicroPixelHost {
   private lastFrameUs = 0;
   private lastDamageCount = 0;
   private graphicsMode: "scene" | "direct_surface" | "none" = "none";
+  private lastSceneSubmitErrorStatus = 0;
   private fpsWindowFrames = 0;
   private fpsWindowStartUs = 0n;
   private measuredFps = 0;
@@ -1680,7 +1689,21 @@ export class MicroPixelHost {
       if (this.directSurface) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
       const startUs = this.clock.nowUs();
       const { status, dirty } = this.core.submitScene(slice);
-      if (status !== Status.MICROPIXEL_STATUS_OK) return status;
+      if (status !== Status.MICROPIXEL_STATUS_OK) {
+        if (this.lastSceneSubmitErrorStatus !== status) {
+          this.lastSceneSubmitErrorStatus = status;
+          const hint =
+            status === Status.MICROPIXEL_STATUS_INVALID_ARGUMENT
+              ? " (check empty LabelNode text, invalid UTF-8/font/texture handle, or malformed scene geometry)"
+              : "";
+          this.logs.hostWarn(
+            `Scene submit rejected: ${formatStatusCode(status)} (${status})${hint}`,
+            Number(this.clock.nowUs()),
+          );
+        }
+        return status;
+      }
+      this.lastSceneSubmitErrorStatus = 0;
       this.graphicsMode = "scene";
       this.emitFrame(dirty, startUs);
       return Status.MICROPIXEL_STATUS_OK;
@@ -2075,6 +2098,7 @@ export class MicroPixelHost {
     this.directSurface = null;
     this.events.clear();
     this.frameCount = 0;
+    this.lastSceneSubmitErrorStatus = 0;
     this.watchdogPeakMs = 0;
     this.clock.reset();
     this.lastCheckpointUs = this.clock.nowUs();
