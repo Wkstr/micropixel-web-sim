@@ -1682,8 +1682,23 @@ body.embed-mode .devtools {
   gap: 8px;
 }
 
-.deploy-row .deploy-input {
+.deploy-row .deploy-input,
+.deploy-row .deploy-select {
   flex: 1;
+  min-width: 0;
+}
+
+.deploy-file-btn {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.deploy-file-btn.disabled {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .deploy-check {

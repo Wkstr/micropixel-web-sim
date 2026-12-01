@@ -222,9 +222,9 @@ root.innerHTML = `
     <span id="brand-label" class="brand">MicroPixel Sim</span>
     <select id="board-select" title="Board Profile"></select>
     <select id="app-select" title="Built-in Apps"><option value="">-- Built-in Apps --</option></select>
-    <label id="lbl-open-app" class="btn" title="Open .wasm or .mpxsim">
+    <label id="lbl-open-app" class="btn" title="Open .wasm, .mpxsim, or hardware .bundle.bin">
       <span id="lbl-open-app-text">Open App</span>
-      <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip" hidden />
+      <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip,.bin,.mpk" hidden />
     </label>
     <button id="btn-deploy" title="Compile AOT bundle and deploy simulated app directly to USB MicroPixel hardware">Deploy</button>
     <label id="lbl-cjk-font" class="btn" title="Override system language font with a local .bundle.bin or .ttf file">
@@ -490,9 +490,67 @@ function getActivePackagerEndpoint(target: HardwareAotTarget = deploySelectedTar
   });
 }
 
+let stagedHardwareBundle: {
+  fileName: string;
+  appId: string;
+  title: string;
+  version: string;
+  target: HardwareAotTarget | "unknown";
+  bytes: Uint8Array;
+} | null = null;
+
+function tryParseHardwareAppBundle(bytes: Uint8Array): ReturnType<typeof parseAppBundleHeader> | null {
+  if (!isMpxBundle(bytes)) return null;
+  try {
+    return parseAppBundleHeader(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function stageHardwareAppBundle(
+  bytes: Uint8Array,
+  fileName: string,
+  parsed: ReturnType<typeof parseAppBundleHeader>,
+  options?: { quietToast?: boolean },
+): void {
+  stagedHardwareBundle = {
+    fileName,
+    appId: parsed.appId,
+    title: parsed.title,
+    version: parsed.version,
+    target: parsed.target,
+    bytes: bytes.slice(),
+  };
+  deploySelectedAppId = "__staged_bundle__";
+  if (!serialClient.isConnected() && (parsed.target === "riscv32-ilp32f" || parsed.target === "xtensa")) {
+    deploySelectedTarget = parsed.target;
+  }
+  const kib = Math.max(1, Math.round(bytes.byteLength / 1024));
+  deployProgressPct = 0;
+  deployStatusKind = "info";
+  deployStatusText = t("deployStagedBundleReady", {
+    name: fileName,
+    kib,
+    target: parsed.target,
+  });
+  setDeployModalVisible(true, "__staged_bundle__");
+  if (!options?.quietToast) {
+    showToast(t("deployStagedBundleToast", { title: parsed.title, target: parsed.target }), "info");
+  }
+}
+
 async function resolveDeployAppSource(
   appKey: string,
 ): Promise<{ appId: string; title: string; version: string; rawBytes: Uint8Array } | null> {
+  if (appKey === "__staged_bundle__" && stagedHardwareBundle) {
+    return {
+      appId: stagedHardwareBundle.appId,
+      title: stagedHardwareBundle.title,
+      version: stagedHardwareBundle.version,
+      rawBytes: stagedHardwareBundle.bytes,
+    };
+  }
   if (appKey === "__adhoc__" && currentAdhocAppBytes) {
     return {
       appId: currentAdhocAppBytes.appId,
@@ -583,8 +641,9 @@ async function runDeployAction(mode: "flash" | "export"): Promise<void> {
     }
 
     const endpoint = getActivePackagerEndpoint(target);
-    deployStatusText =
-      endpoint.mode === "browser-wasm"
+    deployStatusText = isMpxBundle(source.rawBytes)
+      ? t("deployStageVerifyingBundle", { appId: source.appId })
+      : endpoint.mode === "browser-wasm"
         ? t("deployStageCompilingBrowser", { target })
         : t("deployStageCompiling", { target });
     deployProgressPct = 15;
@@ -695,13 +754,36 @@ function renderDeployModal(): void {
 
   if (!deploySelectedAppId) {
     deploySelectedAppId =
-      currentCatalogId || (currentAdhocAppBytes ? "__adhoc__" : "") || catalogItems[0]?.id || "";
+      (stagedHardwareBundle ? "__staged_bundle__" : "") ||
+      currentCatalogId ||
+      (currentAdhocAppBytes ? "__adhoc__" : "") ||
+      catalogItems[0]?.id ||
+      "";
   }
+  const isStagedBundleSelected = Boolean(deploySelectedAppId === "__staged_bundle__" && stagedHardwareBundle);
   if (connected && serialDeviceStatus) {
     deploySelectedTarget = inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id);
+  } else if (
+    isStagedBundleSelected &&
+    stagedHardwareBundle &&
+    (stagedHardwareBundle.target === "riscv32-ilp32f" || stagedHardwareBundle.target === "xtensa")
+  ) {
+    deploySelectedTarget = stagedHardwareBundle.target;
   }
 
   const appOptionsHtml = [
+    ...(stagedHardwareBundle
+      ? [
+          `<option value="__staged_bundle__" ${deploySelectedAppId === "__staged_bundle__" ? "selected" : ""}>${escapeHtml(
+            t("deployStagedBundleOption", {
+              title: stagedHardwareBundle.title,
+              appId: stagedHardwareBundle.appId,
+              version: stagedHardwareBundle.version,
+              target: stagedHardwareBundle.target,
+            }),
+          )}</option>`,
+        ]
+      : []),
     ...(currentAdhocAppBytes
       ? [
           `<option value="__adhoc__" ${deploySelectedAppId === "__adhoc__" ? "selected" : ""}>${escapeHtml(
@@ -742,9 +824,15 @@ function renderDeployModal(): void {
   deployModalBody.innerHTML = `
     <div class="deploy-field">
       <label class="deploy-label" for="deploy-app-select">${escapeHtml(t("deployAppLabel"))}</label>
-      <select id="deploy-app-select" class="deploy-select" ${deployBusy ? "disabled" : ""}>
-        ${appOptionsHtml || `<option value="">${escapeHtml(t("deployNoApps"))}</option>`}
-      </select>
+      <div class="deploy-row">
+        <select id="deploy-app-select" class="deploy-select" ${deployBusy ? "disabled" : ""}>
+          ${appOptionsHtml || `<option value="">${escapeHtml(t("deployNoApps"))}</option>`}
+        </select>
+        <label class="btn-sm deploy-file-btn ${deployBusy ? "disabled" : ""}" title="${escapeHtml(t("deployImportBundleTitle"))}">
+          <span>${escapeHtml(t("deployImportBundle"))}</span>
+          <input id="inp-deploy-bundle" type="file" accept=".bin,.mpk" hidden ${deployBusy ? "disabled" : ""} />
+        </label>
+      </div>
     </div>
 
     <div class="deploy-field">
@@ -771,7 +859,7 @@ function renderDeployModal(): void {
 
     <div class="deploy-field">
       <label class="deploy-label" for="deploy-target-select">${escapeHtml(t("deployTargetLabel"))}</label>
-      <select id="deploy-target-select" class="deploy-select" ${deployBusy || connected ? "disabled" : ""}>
+      <select id="deploy-target-select" class="deploy-select" ${deployBusy || connected || isStagedBundleSelected ? "disabled" : ""}>
         <option value="riscv32-ilp32f" ${deploySelectedTarget === "riscv32-ilp32f" ? "selected" : ""}>${escapeHtml(t("deployTargetRiscv"))}</option>
         <option value="xtensa" ${deploySelectedTarget === "xtensa" ? "selected" : ""}>${escapeHtml(t("deployTargetXtensa"))}</option>
       </select>
@@ -799,9 +887,9 @@ function renderDeployModal(): void {
 
     <div class="deploy-actions">
       <button id="btn-deploy-flash" class="btn-primary" type="button" ${deployBusy || !webSerialSupported ? "disabled" : ""}>
-        ${escapeHtml(t("deployBtnFlash"))}
+        ${escapeHtml(isStagedBundleSelected ? t("deployBtnFlashBundle") : t("deployBtnFlash"))}
       </button>
-      <button id="btn-deploy-export" class="btn-sm" type="button" ${deployBusy ? "disabled" : ""}>
+      <button id="btn-deploy-export" class="btn-sm" type="button" title="${escapeHtml(t("deployBtnExportTitle"))}" ${deployBusy || isStagedBundleSelected ? "disabled" : ""}>
         ${escapeHtml(t("deployBtnExport"))}
       </button>
     </div>
@@ -825,6 +913,26 @@ function renderDeployModal(): void {
 
   deployModalBody.querySelector("#deploy-app-select")?.addEventListener("change", (ev) => {
     deploySelectedAppId = (ev.target as HTMLSelectElement).value;
+    renderDeployModal();
+  });
+  deployModalBody.querySelector("#inp-deploy-bundle")?.addEventListener("change", async (ev) => {
+    const inp = ev.target as HTMLInputElement;
+    const f = inp.files?.[0];
+    inp.value = "";
+    if (!f) return;
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const parsed = parseAppBundleHeader(bytes);
+      stageHardwareAppBundle(bytes, f.name, parsed, { quietToast: true });
+    } catch (err) {
+      deployStatusKind = "err";
+      deployStatusText = t("deployInvalidBundle", {
+        name: f.name,
+        err: err instanceof Error ? err.message : String(err),
+      });
+      showToast(deployStatusText, "err");
+      renderDeployModal();
+    }
   });
   deployModalBody.querySelector("#deploy-target-select")?.addEventListener("change", (ev) => {
     deploySelectedTarget = (ev.target as HTMLSelectElement).value as HardwareAotTarget;
@@ -867,13 +975,27 @@ function renderDeployModal(): void {
   });
 }
 
-function setDeployModalVisible(visible: boolean): void {
+function setDeployModalVisible(visible: boolean, preferredAppId?: string): void {
   if (visible) {
     deploySelectedAppId =
-      currentCatalogId || (currentAdhocAppBytes ? "__adhoc__" : "") || deploySelectedAppId || catalogItems[0]?.id || "";
-    deploySelectedTarget = serialDeviceStatus
-      ? inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id)
-      : inferAotTargetFromChip(null, currentBoard.id);
+      preferredAppId ||
+      currentCatalogId ||
+      (currentAdhocAppBytes ? "__adhoc__" : "") ||
+      deploySelectedAppId ||
+      (stagedHardwareBundle ? "__staged_bundle__" : "") ||
+      catalogItems[0]?.id ||
+      "";
+    if (serialDeviceStatus) {
+      deploySelectedTarget = inferAotTargetFromChip(serialDeviceStatus.chip, currentBoard.id);
+    } else if (
+      deploySelectedAppId === "__staged_bundle__" &&
+      stagedHardwareBundle &&
+      (stagedHardwareBundle.target === "riscv32-ilp32f" || stagedHardwareBundle.target === "xtensa")
+    ) {
+      deploySelectedTarget = stagedHardwareBundle.target;
+    } else {
+      deploySelectedTarget = inferAotTargetFromChip(null, currentBoard.id);
+    }
     renderDeployModal();
     void refreshPackagerHealth();
   }
@@ -3658,6 +3780,15 @@ fileApp.onchange = async () => {
   if (!f) return;
   try {
     const bytes = new Uint8Array(await f.arrayBuffer());
+    if (isMpxBundle(bytes)) {
+      const parsedApp = tryParseHardwareAppBundle(bytes);
+      if (parsedApp) {
+        stageHardwareAppBundle(bytes, f.name, parsedApp);
+        return;
+      }
+      await applyCustomLanguageFontFile(bytes, f.name);
+      return;
+    }
     await installAndLaunchAppFile(bytes, f.name);
   } catch (err) {
     logs.push({
@@ -3680,6 +3811,11 @@ fileFont.onchange = async () => {
   fileFont.value = "";
   if (!f) return;
   const fontBytes = new Uint8Array(await f.arrayBuffer());
+  const parsedApp = tryParseHardwareAppBundle(fontBytes);
+  if (parsedApp) {
+    stageHardwareAppBundle(fontBytes, f.name, parsedApp);
+    return;
+  }
   await applyCustomLanguageFontFile(fontBytes, f.name);
 };
 
@@ -3874,11 +4010,19 @@ stage.ondrop = async (ev) => {
   const file = ev.dataTransfer?.files?.[0];
   if (!file) return;
   const bytes = new Uint8Array(await file.arrayBuffer());
+  if (isMpxBundle(bytes)) {
+    const parsedApp = tryParseHardwareAppBundle(bytes);
+    if (parsedApp) {
+      stageHardwareAppBundle(bytes, file.name, parsedApp);
+      return;
+    }
+    await applyCustomLanguageFontFile(bytes, file.name);
+    return;
+  }
   if (
     file.name.endsWith(".ttf") ||
     file.name.endsWith(".bundle.bin") ||
     file.name.endsWith(".cbin") ||
-    isMpxBundle(bytes) ||
     isStaticTrueTypeFont(bytes)
   ) {
     await applyCustomLanguageFontFile(bytes, file.name);
