@@ -10,6 +10,8 @@
 
 **在线体验：** https://wkstr.github.io/micropixel-web-sim/
 
+https://github.com/user-attachments/assets/b5e11390-ce47-4538-ad5f-9e965826ea42
+
 ## 一句话用 AI 开发 MicroPixel 应用（零配置 Vibe Coding）
 
 无需实体开发板、无需手动安装 `wamrc` 或配置 MCP，直接把下面这段提示词复制给 **Claude Code / Cursor / Codex / Antigravity / pi**（首次自动克隆，后续自动复用本地仓库）：

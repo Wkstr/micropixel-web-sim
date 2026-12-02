@@ -10,6 +10,8 @@ Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directl
 
 **Live Demo:** https://wkstr.github.io/micropixel-web-sim/
 
+https://github.com/user-attachments/assets/b5e11390-ce47-4538-ad5f-9e965826ea42
+
 ## One-Sentence AI Vibe Coding Prompt (Zero Setup)
 
 No physical board, no local `wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity / pi** (works both for first-time setup and subsequent apps):
