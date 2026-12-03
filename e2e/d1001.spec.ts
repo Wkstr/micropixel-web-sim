@@ -261,13 +261,16 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     // 2. Short-press green Power Key hotspot on D1001 bezel -> Sleep (blocks touches) -> Wake
     const powerBtn = page.locator('[data-hotspot="power_key"]');
     await expect(powerBtn).toBeVisible();
-    const pBox = await powerBtn.boundingBox();
-    if (!pBox) throw new Error("Power hotspot boundingBox missing");
+    const pressPowerKey = async (holdMs: number) => {
+      const box = await powerBtn.boundingBox();
+      if (!box) throw new Error("Power hotspot boundingBox missing");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(holdMs);
+      await page.mouse.up();
+    };
 
-    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
-    await page.mouse.down();
-    await page.waitForTimeout(80);
-    await page.mouse.up();
+    await pressPowerKey(80);
 
     await expect(page.locator("#status-badge")).toHaveText("sleep");
     await expect(page.locator("#pwr-state-pill")).toHaveText("Sleeping");
@@ -279,10 +282,7 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await expect(page.locator("#status-badge")).toHaveText("sleep");
 
     // Short-press green Power Key again -> Wake cleanly to Hall
-    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
-    await page.mouse.down();
-    await page.waitForTimeout(80);
-    await page.mouse.up();
+    await pressPowerKey(80);
     await expect(page.locator("#status-badge")).toHaveText("hall");
     await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");
 
@@ -291,10 +291,7 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     await expect(page.locator("#status-badge")).toHaveText("running", { timeout: 15_000 });
     await page.waitForTimeout(250);
 
-    await page.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
-    await page.mouse.down();
-    await page.waitForTimeout(1120);
-    await page.mouse.up();
+    await pressPowerKey(1120);
 
     await expect(page.locator("#status-badge")).toHaveText("hall", { timeout: 10_000 });
     await expect(page.locator("#pwr-state-pill")).toHaveText("Awake");

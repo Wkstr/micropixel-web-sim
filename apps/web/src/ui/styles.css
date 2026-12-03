@@ -244,9 +244,9 @@ input[type="range"]::-moz-range-thumb {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 6px;
+  gap: 5px;
   min-height: 44px;
-  padding: 7px 12px;
+  padding: 7px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   z-index: 10;
@@ -255,7 +255,7 @@ input[type="range"]::-moz-range-thumb {
 .tb-group {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -274,7 +274,7 @@ input[type="range"]::-moz-range-thumb {
 .tb-status-cluster {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding-left: 2px;
 }
 
@@ -336,7 +336,7 @@ input[type="range"]::-moz-range-thumb {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  padding: 0 7px;
+  padding: 0 6px;
   font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 500;
@@ -355,24 +355,24 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .toolbar select {
-  padding-left: 7px;
-  padding-right: 22px !important;
-  background-position: right 6px center;
+  padding-left: 6px;
+  padding-right: 20px !important;
+  background-position: right 5px center;
   text-overflow: ellipsis;
 }
 
 #board-select {
-  max-width: 158px;
+  max-width: 146px;
 }
 
 #app-select {
-  max-width: 102px;
+  max-width: 96px;
 }
 
 #locale-select {
   width: auto;
-  min-width: 72px;
-  max-width: 88px;
+  min-width: 68px;
+  max-width: 82px;
 }
 
 .toolbar button.btn-icon {
@@ -388,7 +388,7 @@ input[type="range"]::-moz-range-thumb {
   border-color: var(--action);
   color: var(--action-ink);
   font-weight: 600;
-  padding: 0 9px;
+  padding: 0 8px;
 }
 
 .toolbar button.active {
@@ -474,6 +474,16 @@ input[type="range"]::-moz-range-thumb {
   background: var(--err-soft);
   color: var(--err);
   border-color: var(--err-border);
+}
+
+.toolbar .badge {
+  padding: 3px 7px;
+}
+
+/* Reserve steady width for lifecycle states (hall/sleep/running) so toolbar never wraps mid-session */
+#status-badge {
+  min-width: 66px;
+  justify-content: center;
 }
 
 /* ==========================================================================
