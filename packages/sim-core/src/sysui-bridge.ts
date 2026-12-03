@@ -74,6 +74,13 @@ export interface SysUiDirtyRect {
   height: number;
 }
 
+export interface SysUiForwardedTouch {
+  phase: number;
+  id: number;
+  x: number;
+  y: number;
+}
+
 interface SysUiExports {
   memory: WebAssembly.Memory;
   _initialize?: () => void;
@@ -129,6 +136,7 @@ interface SysUiExports {
   mp_sysui_copy_dirty_rgba(x: number, y: number, w: number, h: number): number;
   mp_sysui_copy_full_rgba(): number;
   mp_sysui_poll_host_event(outTriadPtr: number): number;
+  mp_sysui_poll_forwarded_touch?(outQuadPtr: number): number;
   mp_sysui_is_status_layer_open(): number;
   mp_sysui_get_active_page(): number;
 }
@@ -139,11 +147,13 @@ export class SysUiWasmBridge {
   private readonly ex: SysUiExports;
   private readonly dirtyRectPtr: number;
   private readonly eventTriadPtr: number;
+  private readonly touchQuadPtr: number;
 
   private constructor(ex: SysUiExports) {
     this.ex = ex;
     this.dirtyRectPtr = ex.mp_sysui_alloc(16);
     this.eventTriadPtr = ex.mp_sysui_alloc(12);
+    this.touchQuadPtr = ex.mp_sysui_alloc(16);
   }
 
   static instantiate(wasmBytes: Uint8Array): SysUiWasmBridge {
@@ -372,6 +382,30 @@ export class SysUiWasmBridge {
   /** Returns true if SysUI or SystemGestureRouter consumed the touch (false = forward to Guest app). */
   injectTouch(phase: number, id: number, x: number, y: number): boolean {
     return this.ex.mp_sysui_inject_touch(phase, id, Math.round(x), Math.round(y)) === 1;
+  }
+
+  supportsForwardedTouchQueue(): boolean {
+    return typeof this.ex.mp_sysui_poll_forwarded_touch === "function";
+  }
+
+  /**
+   * Drains every TouchSample forwarded by firmware SystemGestureRouter during the last injectTouch(),
+   * including replayed initial DOWN / latest MOVE events when an edge-swipe candidate is rejected.
+   */
+  drainForwardedTouches(): SysUiForwardedTouch[] {
+    const poll = this.ex.mp_sysui_poll_forwarded_touch;
+    if (typeof poll !== "function") return [];
+    const out: SysUiForwardedTouch[] = [];
+    while (poll(this.touchQuadPtr) === 1) {
+      const dv = this.memDv();
+      out.push({
+        phase: dv.getUint32(this.touchQuadPtr, true),
+        id: dv.getUint32(this.touchQuadPtr + 4, true),
+        x: dv.getInt32(this.touchQuadPtr + 8, true),
+        y: dv.getInt32(this.touchQuadPtr + 12, true),
+      });
+    }
+    return out;
   }
 
   tick(nowMs: number): boolean {

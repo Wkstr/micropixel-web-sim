@@ -2200,8 +2200,12 @@ function bindScreenPointerEvents(viewport: HTMLElement): void {
     if (!screenOn || rebooting) return;
     noteUserActivity();
     if (sysui.isActive()) {
-      const consumed = sysui.handleTouch(phase, id, x, y);
-      if (consumed) return;
+      const forwarded = sysui.routeTouch(phase, id, x, y);
+      for (const ev of forwarded) {
+        const evPressure = ev.phase === 3 || ev.phase === 4 ? 0 : pressure;
+        router.injectTouch(ev.phase, ev.id, ev.x, ev.y, evPressure);
+      }
+      return;
     }
     router.injectTouch(phase, id, x, y, pressure);
   };

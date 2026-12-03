@@ -124,18 +124,67 @@ describe("D1001 LVGL 9.6 SysUI WASM (portrait_800x1280)", () => {
     expect(sysui.getActivePage()).toBe(SysUiActivePage.FOREGROUND);
 
     // Normal touch in Foreground passes through to Guest app (returns false)
+    expect(sysui.supportsForwardedTouchQueue()).toBe(true);
     expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 3, 400, 640)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_DOWN, id: 3, x: 400, y: 640 },
+    ]);
     step(32);
     expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 3, 400, 640)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_UP, id: 3, x: 400, y: 640 },
+    ]);
     step(32);
 
-    // Top-edge pull-down in Foreground is intercepted and opens Status Layer over Guest
+    // Top-edge tap in Foreground (y < 128) buffers DOWN, then replays [DOWN, UP] on release (1:1 hardware parity)
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 11, 155, 44)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
+    step(32);
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 11, 155, 44)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_DOWN, id: 11, x: 155, y: 44 },
+      { phase: TouchPhase.MICROPIXEL_TOUCH_UP, id: 11, x: 155, y: 44 },
+    ]);
+    expect(sysui.isStatusLayerOpen()).toBe(false);
+    step(32);
+
+    // Top-edge horizontal drag rejects pull-down gesture and replays buffered DOWN + MOVE
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 12, 160, 48)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
+    step(32);
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_MOVE, 12, 290, 50)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_DOWN, id: 12, x: 160, y: 48 },
+      { phase: TouchPhase.MICROPIXEL_TOUCH_MOVE, id: 12, x: 290, y: 50 },
+    ]);
+    step(32);
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 12, 290, 50)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_UP, id: 12, x: 290, y: 50 },
+    ]);
+    step(32);
+
+    // Bottom-center tap (y >= 1205) buffers DOWN, then replays [DOWN, UP] on release
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 13, 400, 1240)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
+    step(32);
+    expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 13, 400, 1240)).toBe(false);
+    expect(sysui.drainForwardedTouches()).toEqual([
+      { phase: TouchPhase.MICROPIXEL_TOUCH_DOWN, id: 13, x: 400, y: 1240 },
+      { phase: TouchPhase.MICROPIXEL_TOUCH_UP, id: 13, x: 400, y: 1240 },
+    ]);
+    step(32);
+
+    // Top-edge pull-down in Foreground is intercepted and opens Status Layer over Guest (no leaked Guest touches)
     sysui.drainHostEvents();
     expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_DOWN, 4, 400, 14)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
     step(40);
     expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_MOVE, 4, 400, 220)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
     step(40);
     expect(sysui.injectTouch(TouchPhase.MICROPIXEL_TOUCH_UP, 4, 400, 240)).toBe(true);
+    expect(sysui.drainForwardedTouches()).toEqual([]);
     step(40);
     expect(sysui.isStatusLayerOpen()).toBe(true);
     sysui.closeStatusLayer();

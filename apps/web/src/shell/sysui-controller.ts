@@ -12,6 +12,7 @@ import {
   findPackageCoverAsset,
   type LoadedAppPackage,
   type SysUiAppEntry,
+  type SysUiForwardedTouch,
 } from "@micropixel/sim-core";
 import type { CanvasPresenter } from "./canvas-presenter.js";
 
@@ -517,17 +518,36 @@ export class SysUiController {
   }
 
   /**
-   * Feeds a pointer event into SysUI / SystemGestureRouter.
-   * Returns true if SysUI consumed it (do not forward to Guest Worker).
+   * Feeds a pointer event into SysUI / SystemGestureRouter and returns the exact sequence of
+   * TouchSamples that should be forwarded to the foreground Guest app (matching hardware
+   * SystemGestureRouter replay semantics 1:1 when an edge-swipe candidate is rejected).
    */
-  handleTouch(phase: number, id: number, x: number, y: number): boolean {
-    if (!this.active || !this.bridge) return false;
+  routeTouch(phase: number, id: number, x: number, y: number): SysUiForwardedTouch[] {
+    if (!this.active || !this.bridge) {
+      return [{ phase, id, x, y }];
+    }
     // Sync monotonic clock BEFORE injecting touch so SystemGestureRouter's 600 ms edge-swipe
     // timeout and 300 ms post-gesture guard never see a stale timestamp after foreground play.
     this.bridge.tick(performance.now());
     const consumed = this.bridge.injectTouch(phase, id, x, y);
+    const forwarded = this.bridge.drainForwardedTouches();
     this.stepAndPresent(false);
-    return consumed;
+    if (forwarded.length > 0) {
+      return forwarded;
+    }
+    // Backward-compat fallback if loaded WASM predates mp_sysui_poll_forwarded_touch
+    if (!consumed && !this.bridge.supportsForwardedTouchQueue()) {
+      return [{ phase, id, x, y }];
+    }
+    return [];
+  }
+
+  /**
+   * Feeds a pointer event into SysUI / SystemGestureRouter.
+   * Returns true if SysUI consumed it (do not forward to Guest Worker).
+   */
+  handleTouch(phase: number, id: number, x: number, y: number): boolean {
+    return this.routeTouch(phase, id, x, y).length === 0;
   }
 
   private syncClockAndStatus(): void {

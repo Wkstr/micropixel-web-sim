@@ -147,6 +147,13 @@ class SimPresentation final : public SquarePresentation,
     void (*volume_cb_)(uint8_t){};
 };
 
+struct ForwardedTouch {
+    uint32_t phase{};
+    uint32_t id{};
+    int32_t x{};
+    int32_t y{};
+};
+
 struct SysUiRuntime {
     bool initialized{};
     lv_display_t* display{};
@@ -206,6 +213,7 @@ struct SysUiRuntime {
 
     std::vector<SystemUiAction> deferred_actions;
     std::vector<HostEvent> host_events;
+    std::vector<ForwardedTouch> forwarded_touches;
 
     void MarkDirty(uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2) {
         dirty = true;
@@ -477,10 +485,26 @@ void ActionSinkCallback(void* context, const SystemUiAction& action) {
     }
 }
 
-bool ForegroundTouchPassthrough(void* context, const device::TouchSample&) {
+uint32_t EncodeTouchPhase(device::TouchPhase phase) {
+    switch (phase) {
+        case device::TouchPhase::kDown:   return 1U;
+        case device::TouchPhase::kMove:   return 2U;
+        case device::TouchPhase::kUp:     return 3U;
+        case device::TouchPhase::kCancel: return 4U;
+    }
+    return 4U;
+}
+
+bool ForegroundTouchPassthrough(void* context, const device::TouchSample& sample) {
     auto* rt = static_cast<SysUiRuntime*>(context);
     if (rt != nullptr) {
         rt->foreground_touch_forwarded = true;
+        rt->forwarded_touches.push_back(ForwardedTouch{
+            EncodeTouchPhase(sample.phase),
+            sample.id,
+            sample.x,
+            sample.y,
+        });
     }
     return true;
 }
@@ -1289,8 +1313,10 @@ __attribute__((export_name("mp_sysui_inject_touch"))) uint32_t mp_sysui_inject_t
     else if (phase == 3U) p = device::TouchPhase::kUp;
     const bool in_fg_guest = (rt.active_page == ActivePage::kForeground && !rt.status_layer_open);
     rt.foreground_touch_forwarded = false;
+    rt.forwarded_touches.clear();
     rt.touch_input.EmitTouch(p, id, x, y, static_cast<uint64_t>(esp_timer_get_time()));
     if (!in_fg_guest) {
+        rt.forwarded_touches.clear();
         if (lv_indev_t* indev = rt.ui_state->host_pointer.indev(); indev != nullptr) {
             lv_indev_read(indev);
         }
@@ -1396,6 +1422,21 @@ __attribute__((export_name("mp_sysui_poll_host_event"))) uint32_t mp_sysui_poll_
         out_triad[2] = ev.arg1;
     }
     return ev.type;
+}
+
+__attribute__((export_name("mp_sysui_poll_forwarded_touch"))) uint32_t mp_sysui_poll_forwarded_touch(
+    uint32_t* out_quad) {
+    SysUiRuntime& rt = Rt();
+    if (rt.forwarded_touches.empty()) return 0U;
+    const ForwardedTouch ev = rt.forwarded_touches.front();
+    rt.forwarded_touches.erase(rt.forwarded_touches.begin());
+    if (out_quad != nullptr) {
+        out_quad[0] = ev.phase;
+        out_quad[1] = ev.id;
+        out_quad[2] = static_cast<uint32_t>(ev.x);
+        out_quad[3] = static_cast<uint32_t>(ev.y);
+    }
+    return 1U;
 }
 
 __attribute__((export_name("mp_sysui_is_status_layer_open"))) uint32_t mp_sysui_is_status_layer_open(void) {
