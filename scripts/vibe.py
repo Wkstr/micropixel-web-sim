@@ -40,6 +40,25 @@ MICROPIXEL_SDK_LATEST_URL = "https://micropixel.ai/docs/releases/sdk/latest.json
 WASI_SDK_VERSION = "33.0"
 WASI_SDK_TAG = "wasi-sdk-33"
 CACHE_BASE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "micropixel"
+DESKTOP_WATCHDOG_RISK_THRESHOLD_MS = 50.0
+
+
+def _hardware_watchdog_warning(status: dict[str, Any] | None) -> str | None:
+    if not isinstance(status, dict):
+        return None
+    quotas = status.get("quotas")
+    if not isinstance(quotas, dict):
+        return None
+    peak = quotas.get("watchdogPeakMs")
+    if not isinstance(peak, (int, float)) or peak <= DESKTOP_WATCHDOG_RISK_THRESHOLD_MS:
+        return None
+    return (
+        f"Desktop continuous Guest compute peaked at {peak:.1f} ms "
+        f"(> {DESKTOP_WATCHDOG_RISK_THRESHOLD_MS:.0f} ms risk threshold). "
+        "Physical ESP32-P4/S3 hardware enforces a 1000 ms continuous-compute watchdog and runs ~15-30x slower "
+        "than desktop JIT; heavy startup baking or per-pixel trig loops may hit `run/watchdog_timeout` on device. "
+        "Optimize loops or call a Host ABI (e.g. `app.clock().Now()`) between heavy setup stages."
+    )
 
 BOARD_SUMMARY = [
     ("reterminal-d1001", "Seeed reTerminal D1001", "ESP32-P4 (RISC-V)", "800x1280 portrait", "inset=0", "touch, 6-axis IMU, audio, battery"),
@@ -466,6 +485,10 @@ def cmd_preview(args: argparse.Namespace) -> int:
                 summary["screenshotPath"] = _write_png(png_bytes, out_png)
                 summary["lifecycle"] = status.get("lifecycle")
                 summary["lastAppDiagnostic"] = status.get("lastAppDiagnostic")
+                summary["watchdogPeakMs"] = (status.get("quotas") or {}).get("watchdogPeakMs")
+                wd_warn = _hardware_watchdog_warning(status)
+                if wd_warn:
+                    summary["hardwareWatchdogWarning"] = wd_warn
                 summary["recentLogs"] = [e.get("message") for e in logs.get("entries", [])[-12:]]
                 _print_json(summary)
                 return 0
@@ -603,15 +626,18 @@ def cmd_logs(args: argparse.Namespace) -> int:
         _print_json({"ok": False, "error": "Simulator server is not running."})
         return 1
     client = sim_bridge.SimControlClient(base_url=url, timeout=10.0)
-    _print_json(
-        {
-            "ok": True,
-            "health": health,
-            "status": client.device_status(),
-            "lastError": client.last_app_error().get("error"),
-            "logs": client.read_logs(after_sequence=args.after, source=args.source, limit=args.limit),
-        }
-    )
+    status = client.device_status()
+    out: dict[str, Any] = {
+        "ok": True,
+        "health": health,
+        "status": status,
+        "lastError": client.last_app_error().get("error"),
+        "logs": client.read_logs(after_sequence=args.after, source=args.source, limit=args.limit),
+    }
+    wd_warn = _hardware_watchdog_warning(status)
+    if wd_warn:
+        out["hardwareWatchdogWarning"] = wd_warn
+    _print_json(out)
     return 0
 
 
