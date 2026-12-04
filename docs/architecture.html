@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MicroPixel Web Simulator · 系统架构图</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    /* ── Tokens (Default Editorial Skin) ─────────────────────────── */
+    :root {
+      --color-paper:       #f5f5f5;
+      --color-paper-2:     #ececec;
+      --color-ink:         #2d3142;
+      --color-muted:       #4f5d75;
+      --color-soft:        #5a6580;
+      --color-rule:        rgba(45,49,66,0.12);
+      --color-rule-solid:  #bfc0c0;
+      --color-accent:      #bf4520;
+      --color-accent-tint: rgba(191,69,32,0.08);
+      --color-link:        #2e5aa8;
+      --font-sans:   'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:  'Instrument Serif', 'Noto Serif', 'Noto Serif SC', 'Songti SC', serif;
+      --font-mono:   'Geist Mono', ui-monospace, Menlo, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+      color: var(--color-ink);
+    }
+
+    .container { max-width: 1280px; margin: 0 auto; }
+
+    /* ── Header ─────────────────────────────────────────────────── */
+    .header { margin-bottom: 2rem; }
+
+    .header-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.65rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 3vw + 1rem, 2.5rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 0.6rem;
+    }
+
+    .subtitle {
+      font-family: var(--font-sans);
+      font-size: 0.98rem;
+      line-height: 1.6;
+      color: var(--color-muted);
+      max-width: 82ch;
+    }
+
+    /* ── Diagram container (clean paper, local horizontal scroll) ── */
+    .diagram-container {
+      width: 100%;
+      background: transparent;
+      border: none;
+      padding: 0;
+      overflow-x: auto;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+
+    /* ── Summary Cards (varied widths, no shadows) ──────────────── */
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.85fr;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+
+    @media (max-width: 900px) {
+      .cards { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+
+    .card .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.56rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-soft);
+      margin-bottom: 0.5rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.875rem;
+      padding-bottom: 0.875rem;
+      border-bottom: 1px solid rgba(45,49,66,0.08);
+    }
+
+    .card-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .card-dot.coral { background: var(--color-accent); }
+    .card-dot.ink   { background: var(--color-ink); }
+    .card-dot.link  { background: var(--color-link); }
+
+    .card h3 {
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--color-ink);
+      letter-spacing: -0.005em;
+    }
+
+    .card p, .card ul {
+      color: var(--color-muted);
+      font-size: 0.8125rem;
+      line-height: 1.6;
+      list-style: none;
+    }
+
+    .card li {
+      margin-bottom: 0.35rem;
+      padding-left: 0.875rem;
+      position: relative;
+    }
+
+    .card li::before {
+      content: '—';
+      position: absolute;
+      left: 0;
+      color: rgba(45,49,66,0.28);
+      font-size: 0.75rem;
+    }
+
+    .card code {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--color-ink);
+      background: rgba(45,49,66,0.05);
+      padding: 0.08rem 0.28rem;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+
+    /* ── Footer ─────────────────────────────────────────────────── */
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid rgba(45,49,66,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- Header -->
+    <div class="header">
+      <p class="header-eyebrow">Architecture · MicroPixel ABI 2.0 · Web &amp; Headless Runtime</p>
+      <h1>MicroPixel Web Simulator 系统架构</h1>
+      <p class="subtitle">从零配置 Vibe Coding CLI 与无头 CI 测试，到浏览器主线程真实 LVGL 9.6 系统界面、Web Worker 隔离的 C++23 像素与音频内核，再到浏览器内 RISC-V AOT 编译与 Web Serial 一键烧录真机的完整拓扑。</p>
+    </div>
+
+    <!-- Main Diagram -->
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="micropixel-web-sim-arch-title micropixel-web-sim-arch-desc">
+        <title id="micropixel-web-sim-arch-title">MicroPixel Web Simulator 系统架构</title>
+        <desc id="micropixel-web-sim-arch-desc">展示 MicroPixel Web Simulator 在开发与 CI 工具、浏览器主线程壳层以及 Web Worker 隔离运行时与浏览器内 AOT 串口烧录之间的核心模块与数据流向。</desc>
+
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Background: clean editorial paper -->
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- =================================================================
+             ZONES (painted first, behind arrows and nodes)
+             ================================================================= -->
+
+        <!-- Zone 1: Dev & CI Tooling -->
+        <rect x="40" y="44" width="232" height="496" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="104" y="48" width="104" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="156" y="57" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">DEV &amp; CI TOOLING</text>
+
+        <!-- Zone 2: Browser Main Thread SPA -->
+        <rect x="340" y="44" width="248" height="496" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="404" y="48" width="120" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="464" y="57" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">BROWSER MAIN THREAD</text>
+
+        <!-- Zone 3: Isolated Worker & Deploy -->
+        <rect x="684" y="44" width="556" height="496" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="888" y="48" width="148" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="962" y="57" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">ISOLATED WORKER &amp; DEPLOY</text>
+
+        <!-- =================================================================
+             ARROWS (painted behind nodes; orthogonal r=8 only)
+             ================================================================= -->
+
+        <!-- 1. Vibe CLI & Bridge -> Stage & HostRouter (link-blue) -->
+        <path d="M 256,188 H 300 Q 308,188 308,196 V 292 Q 308,300 316,300 H 360"
+              fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- 2. Stage & HostRouter -> LVGL 9.6 System UI -->
+        <line x1="464" y1="260" x2="464" y2="168"
+              stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 3. Stage & HostRouter -> IndexedDB Storage -->
+        <line x1="464" y1="340" x2="464" y2="432"
+              stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 4. Stage & HostRouter -> ABI 2.0 Host Runtime (primary focal flow) -->
+        <line x1="568" y1="280" x2="700" y2="280"
+              stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 5. ABI 2.0 Host Runtime -> Stage & HostRouter (dashed frame/audio return) -->
+        <line x1="700" y1="300" x2="568" y2="300"
+              stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- 6. ABI 2.0 Host Runtime -> C++23 Core Engine (single-bend L-path) -->
+        <path d="M 808,260 V 136 Q 808,128 816,128 H 1020"
+              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 7. ABI 2.0 Host Runtime -> Guest Wasm App -->
+        <line x1="916" y1="300" x2="1020" y2="300"
+              stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 8. Stage & HostRouter -> AOT Compiler & Web Serial Deploy (link-blue) -->
+        <path d="M 568,320 H 596 Q 604,320 604,328 V 464 Q 604,472 612,472 H 1020"
+              fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- 9. Headless CI Runner -> ABI 2.0 Host Runtime (dashed bypass, vertical hop over arrow 8 at x=808, y=472) -->
+        <path d="M 156,464 V 560 Q 156,568 164,568 H 800 Q 808,568 808,560 V 480 a 8,8 0 0,1 0,-16 V 340"
+              fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- =================================================================
+             ARROW LABELS (opaque paper masks, 8px gap from stroke)
+             ================================================================= -->
+
+        <!-- Label 1: HTTP / HMR -->
+        <rect x="236" y="240" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="268" y="249" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">HTTP / HMR</text>
+
+        <!-- Label 2: SYSUI BRIDGE -->
+        <rect x="472" y="208" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="510" y="217" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">SYSUI BRIDGE</text>
+
+        <!-- Label 3: KV / NOTO -->
+        <rect x="472" y="380" width="60" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="502" y="389" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">KV / NOTO</text>
+
+        <!-- Label 4: SAB + ATOMICS -->
+        <rect x="592" y="260" width="84" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="634" y="269" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">SAB + ATOMICS</text>
+
+        <!-- Label 5: RGBA / PCM -->
+        <rect x="616" y="308" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="648" y="317" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">RGBA / PCM</text>
+
+        <!-- Label 6: RASTER / MIX -->
+        <rect x="876" y="108" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="914" y="117" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">RASTER / MIX</text>
+
+        <!-- Label 7: HOST ABI 2.0 -->
+        <rect x="928" y="280" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="968" y="289" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">HOST ABI 2.0</text>
+
+        <!-- Label 8: DEPLOY .WASM -->
+        <rect x="876" y="452" width="84" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="918" y="461" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">DEPLOY .WASM</text>
+
+        <!-- Label 9: NODE RUNNER -->
+        <rect x="424" y="548" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="464" y="557" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">NODE RUNNER</text>
+
+        <!-- =================================================================
+             COMPONENT NODES (9 total; opaque paper mask then styled box)
+             ================================================================= -->
+
+        <!-- Node 1: Vibe CLI & Bridge (input) -->
+        <rect x="56" y="148" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="148" width="200" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="64" y="156" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="78" y="165" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text x="156" y="192" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Vibe CLI 与本地桥</text>
+        <text x="156" y="210" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">vibe.py · sim_bridge.py</text>
+
+        <!-- Node 2: Headless CI Runner (input) -->
+        <rect x="56" y="384" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="384" width="200" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="64" y="392" width="24" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="76" y="401" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CI</text>
+        <text x="156" y="428" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">无头 CI 测试器</text>
+        <text x="156" y="446" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">@micropixel/cli-headless</text>
+
+        <!-- Node 3: LVGL 9.6 System UI (backend) -->
+        <rect x="360" y="88" width="208" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="360" y="88" width="208" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="368" y="96" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="386" y="105" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SYSUI</text>
+        <text x="464" y="132" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">LVGL 9.6 系统界面</text>
+        <text x="464" y="150" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">micropixel-sysui.wasm</text>
+
+        <!-- Node 4: Stage & HostRouter (backend) -->
+        <rect x="360" y="260" width="208" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="360" y="260" width="208" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="368" y="268" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="382" y="277" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SPA</text>
+        <text x="464" y="304" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">舞台与宿主路由</text>
+        <text x="464" y="322" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HostRouter · Canvas · Audio</text>
+
+        <!-- Node 5: IndexedDB Storage (store) -->
+        <rect x="360" y="432" width="208" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="360" y="432" width="208" height="80" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="368" y="440" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.45)" stroke-width="0.8"/>
+        <text x="382" y="449" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">IDB</text>
+        <text x="464" y="476" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地持久化存储</text>
+        <text x="464" y="494" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">IndexedDB · KV · Noto</text>
+
+        <!-- Node 6: ABI 2.0 Host Runtime (focal coral #1) -->
+        <rect x="700" y="260" width="216" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="700" y="260" width="216" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+        <rect x="708" y="268" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="724" y="277" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="808" y="304" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">ABI 2.0 宿主运行时</text>
+        <text x="808" y="322" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sim-core · guest.worker</text>
+
+        <!-- Node 7: C++23 Core Engine (backend) -->
+        <rect x="1020" y="88" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="1020" y="88" width="200" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="1028" y="96" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="1044" y="105" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">WASM</text>
+        <text x="1120" y="132" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">C++23 渲染音频核</text>
+        <text x="1120" y="150" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">micropixel-core.wasm</text>
+
+        <!-- Node 8: Guest Wasm App (external) -->
+        <rect x="1020" y="260" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="1020" y="260" width="200" height="80" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <rect x="1028" y="268" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.28)" stroke-width="0.8"/>
+        <text x="1042" y="277" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">APP</text>
+        <text x="1120" y="304" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Guest Wasm 应用</text>
+        <text x="1120" y="322" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">.wasm / .mpxsim</text>
+
+        <!-- Node 9: AOT Compiler & Web Serial Deploy (optional) -->
+        <rect x="1020" y="432" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="1020" y="432" width="200" height="80" rx="6" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.28)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="1028" y="440" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.28)" stroke-width="0.8"/>
+        <text x="1042" y="449" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">AOT</text>
+        <text x="1120" y="476" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">AOT 编译与串口烧录</text>
+        <text x="1120" y="494" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">wamrc-riscv32 · Web Serial</text>
+
+        <!-- =================================================================
+             LEGEND STRIP (outside diagram area, bottom 60px band)
+             ================================================================= -->
+        <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="644" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.16em">LEGEND</text>
+
+        <!-- Node treatments (6 used) -->
+        <rect x="40" y="662" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="60" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">核心运行时</text>
+
+        <rect x="144" y="662" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="164" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">宿主模块</text>
+
+        <rect x="236" y="662" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <text x="256" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">持久化存储</text>
+
+        <rect x="340" y="662" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <text x="360" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">CLI / CI 入口</text>
+
+        <rect x="460" y="662" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="480" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">Guest 应用</text>
+
+        <rect x="568" y="662" width="14" height="10" rx="2" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.28)" stroke-width="1" stroke-dasharray="3,2"/>
+        <text x="588" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">按需部署</text>
+
+        <!-- Arrow types (4 used) -->
+        <line x1="668" y1="667" x2="696" y2="667" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="704" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">主指令流</text>
+
+        <line x1="780" y1="667" x2="808" y2="667" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="816" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">HTTP / 烧录</text>
+
+        <line x1="912" y1="667" x2="940" y2="667" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="948" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">内部调用</text>
+
+        <line x1="1024" y1="667" x2="1052" y2="667" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="1060" y="671" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">帧回传 / 无头通道</text>
+      </svg>
+    </div>
+
+    <!-- Summary Cards (varied grid: 1.15fr 1fr 0.85fr) -->
+    <div class="cards">
+      <div class="card">
+        <p class="eyebrow">ISOLATED RUNTIME</p>
+        <div class="card-header">
+          <span class="card-dot coral"></span>
+          <h3>零硬件像素级保真沙箱</h3>
+        </div>
+        <ul>
+          <li><code>guest.worker.ts</code> 隔离运行用户 <code>.wasm</code>，主路径采用 <code>SharedArrayBuffer</code> + <code>Atomics.wait</code>（自动回退 WebAssembly JSPI），并配 3000 ms Watchdog 强制熔断</li>
+          <li><code>micropixel-core.wasm</code> 直接编译自上游 C++23 <code>GuestScene</code>、10 个 DirectSurface 光栅核与 4 波形 <code>AudioMixer</code>，确保画面与音频采样与真机一致</li>
+          <li>帧回传采用 1-in-flight + 1-pending 脏矩形背压机制，通过 Transferable 零拷贝送往主线程 Canvas 与 AudioWorklet</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <p class="eyebrow">DUAL SHELLS</p>
+        <div class="card-header">
+          <span class="card-dot ink"></span>
+          <h3>真实系统 UI 与同构无头 CI</h3>
+        </div>
+        <ul>
+          <li>主线程加载真实 LVGL 9.6 D1001 <code>micropixel-sysui.wasm</code>（3 栏应用大厅、下拉控制中心、后台冻结缩略图恢复与 5 语言 Noto 语言包）</li>
+          <li><code>@micropixel/sim-core</code> 同构复用于 Node.js，<code>cli-headless</code> 绕过浏览器主线程直接驱动 9 个内置应用与 23 项 ABI 一致性金帧校验</li>
+          <li>IndexedDB 持久化 <code>runtime_nvs</code> 配额 KV 与官方 Noto <code>MPXBNDL</code> 字体包</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <p class="eyebrow">VIBE TO HARDWARE</p>
+        <div class="card-header">
+          <span class="card-dot link"></span>
+          <h3>浏览器内 AOT 与一键真机部署</h3>
+        </div>
+        <p><code>scripts/vibe.py</code> 与 <code>sim_bridge.py</code> 提供零 MCP 的 WASI-SDK 增量构建、COOP/COEP 热重载及截图交互闭环；确认效果后，前端按需拉取并缓存 <code>wamrc-riscv32.wasm</code>，在浏览器内完成 RISC-V AOT 编译并通过 Web Serial MPX1 协议直刷 ESP32-P4 / S31 真机。</p>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      <span>micropixel-web-sim · system architecture (doc-wide · 9 nodes · 9 edges)</span>
+      <span>omitted per budget: 11 board profiles, internal abi sub-modules, workspace-apps demos</span>
+    </div>
+
+  </div>
+</body>
+</html>
