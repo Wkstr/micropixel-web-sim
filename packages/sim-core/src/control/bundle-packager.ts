@@ -7,7 +7,7 @@ import { fnv1a32Bytes } from "./language-pack-bundle.js";
 
 export type AotTarget = "riscv32-ilp32f" | "xtensa";
 
-export const MAX_PACKAGER_INPUT_BYTES = 16 * 1024 * 1024; // 16 MiB
+export const MAX_PACKAGER_INPUT_BYTES = 32 * 1024 * 1024; // 32 MiB
 export const MPXBNDL_VERSION = 1;
 export const MPXBNDL_FRAMEWORK_ABI_VERSION = 1;
 export const MPXBNDL_PACKAGE_METADATA_VERSION = 1;

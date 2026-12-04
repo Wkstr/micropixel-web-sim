@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ALLOWED_CORE_IMPORTS } from "../abi/generated.js";
 
-export const DEFAULT_MAX_LINEAR_MEMORY_BYTES = 8 * 1024 * 1024; // 8 MiB Host runtime policy (128 pages)
-export const ABSOLUTE_MAX_LINEAR_MEMORY_BYTES = 16 * 1024 * 1024; // 16 MiB ABI binary ceiling (256 pages)
+export const DEFAULT_MAX_LINEAR_MEMORY_BYTES = 24 * 1024 * 1024; // 24 MiB Host runtime policy (384 pages)
+export const ABSOLUTE_MAX_LINEAR_MEMORY_BYTES = 32 * 1024 * 1024; // 32 MiB ABI binary ceiling (512 pages)
 const WASM_PAGE_SIZE = 65536;
 const ALLOWED_SET = new Set<string>(ALLOWED_CORE_IMPORTS.map((s) => s.replace(/^micropixel_/, "")));
 

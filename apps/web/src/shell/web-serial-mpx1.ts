@@ -259,8 +259,13 @@ export class Mpx1StreamParser {
         continue;
       }
 
-      if (line.startsWith("MPX1 ")) {
-        const m = /^MPX1\s+(\d+)\s+(OK|ERROR)\s*(.*)$/.exec(line);
+      const mpxIdx = line.indexOf("MPX1 ");
+      if (mpxIdx !== -1) {
+        if (mpxIdx > 0) {
+          this.cb.onRawLine(line.slice(0, mpxIdx));
+        }
+        const mpxPart = line.slice(mpxIdx);
+        const m = /^MPX1\s+(\d+)\s+(OK|ERROR)\s*(.*)$/.exec(mpxPart);
         if (m) {
           this.cb.onResponse({
             requestId: Number(m[1]),
@@ -439,7 +444,15 @@ export class WebSerialMpx1Client {
 
   private async writeLine(line: string): Promise<void> {
     if (!this.writer) throw new Error("Not connected to USB device");
-    await this.writer.write(textEncoder.encode(`${line}\n`));
+    const payload = textEncoder.encode(`${line}\n`);
+    const sliceSize = 512;
+    if (payload.byteLength <= sliceSize) {
+      await this.writer.write(payload);
+      return;
+    }
+    for (let i = 0; i < payload.byteLength; i += sliceSize) {
+      await this.writer.write(payload.subarray(i, Math.min(payload.byteLength, i + sliceSize)));
+    }
   }
 
   async sendCommand(operation: string, args: string[] = [], timeoutMs = 15000): Promise<Mpx1Response> {
@@ -558,8 +571,33 @@ export class WebSerialMpx1Client {
       while (offset < bytes.byteLength) {
         const end = Math.min(bytes.byteLength, offset + this.chunkSize);
         const b64 = encodeBase64Bytes(bytes.subarray(offset, end));
-        const res = await sendWithId("APP_INSTALL_CHUNK", [String(offset), b64], 30000);
-        if (!res.ok) throw new Error(`APP_INSTALL_CHUNK failed at ${offset}: ${res.detail}`);
+        let res: Mpx1Response | null = null;
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            if (attempt > 0) {
+              // Flush any partial line on device RX framer before retrying the chunk
+              await this.writeLine("");
+            }
+            res = await sendWithId("APP_INSTALL_CHUNK", [String(offset), b64], 15000);
+            break;
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!res) {
+          throw (lastErr instanceof Error ? lastErr : new Error(`MPX1 APP_INSTALL_CHUNK timed out at ${offset}`));
+        }
+        if (!res.ok) {
+          // If a retry returned invalid_install_chunk after an earlier ACK was lost,
+          // the device already advanced received_bytes to `end`; only fail if not retried.
+          if (res.detail.includes("invalid_install_chunk") && lastErr !== null) {
+            offset = end;
+            onProgress?.(Math.min(99, Math.round((offset / bytes.byteLength) * 99)));
+            continue;
+          }
+          throw new Error(`APP_INSTALL_CHUNK failed at ${offset}: ${res.detail}`);
+        }
         offset = end;
         onProgress?.(Math.min(99, Math.round((offset / bytes.byteLength) * 99)));
       }

@@ -6,7 +6,7 @@
 
 import { unzipSync } from "fflate";
 
-export const MAX_SIM_PACKAGE_BYTES = 8 * 1024 * 1024; // 8 MiB (matches firmware Bundle v1 ceiling)
+export const MAX_SIM_PACKAGE_BYTES = 24 * 1024 * 1024; // 24 MiB (matches D1001 app_store ceiling)
 
 export type AssetFormat =
   | "png"
