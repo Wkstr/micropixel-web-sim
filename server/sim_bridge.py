@@ -183,6 +183,45 @@ def init_guest_project(
     }
 
 
+def _ensure_wasi_clangxx_shim(wasi_cxx: Path) -> Path:
+    """Wrap WASI-SDK clang++ to disable +call-indirect-overlong when supported.
+
+    WASI-SDK 33 (LLVM 22) enables +call-indirect-overlong by default even with
+    -mno-reference-types, causing browser wamrc-riscv32 --disable-ref-types to
+    fail with 'Error: ref-types instruction was found'. Passing
+    -mno-call-indirect-overlong fixes this even when invoking an older cached
+    upstream tools/micropixel CLI.
+    """
+    probe = subprocess.run(
+        [str(wasi_cxx), "--target=wasm32-wasip1", "-mno-call-indirect-overlong", "-x", "c++", "-fsyntax-only", "-"],
+        input="",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        return wasi_cxx
+
+    shim_dir = BUILD_ROOT / "live"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    shim = shim_dir / "wasi-clangxx-aot-safe.sh"
+    real_quoted = str(wasi_cxx).replace("'", "'\"'\"'")
+    script = (
+        "#!/bin/sh\n"
+        f"REAL='{real_quoted}'\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "-c" ]; then\n'
+        '    exec "$REAL" -mno-call-indirect-overlong "$@"\n'
+        "  fi\n"
+        "done\n"
+        'exec "$REAL" "$@"\n'
+    )
+    if not shim.is_file() or shim.read_text(encoding="utf-8") != script:
+        shim.write_text(script, encoding="utf-8")
+        shim.chmod(0o755)
+    return shim
+
+
 def _ensure_noop_wamrc_shim() -> Path:
     """Create a tiny fast wamrc 2.4.3 shim so `tools/micropixel build` produces canonical .wasm
     (including i18n/sfx/asset generators and incremental .o caching) without requiring native wamrc."""
@@ -231,6 +270,7 @@ def build_project_to_mpxsim(
         import build_core  # type: ignore[import-not-found]
 
         wasi_cxx = build_core.find_wasi_compiler("clang++")
+        wrapped_wasi_cxx = _ensure_wasi_clangxx_shim(wasi_cxx)
         noop_wamrc = _ensure_noop_wamrc_shim()
     except Exception as exc:
         return {
@@ -248,7 +288,7 @@ def build_project_to_mpxsim(
 
     env = {
         **os.environ,
-        "WASI_CLANGXX": str(wasi_cxx),
+        "WASI_CLANGXX": str(wrapped_wasi_cxx),
         "WASI_SDK_PATH": str(wasi_cxx.parent.parent),
         "WAMRC": str(noop_wamrc),
     }
