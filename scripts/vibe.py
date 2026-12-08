@@ -61,7 +61,8 @@ def _hardware_watchdog_warning(status: dict[str, Any] | None) -> str | None:
     )
 
 BOARD_SUMMARY = [
-    ("reterminal-d1001", "Seeed reTerminal D1001", "ESP32-P4 (RISC-V)", "800x1280 portrait", "inset=0", "touch, 6-axis IMU, audio, battery"),
+    ("reterminal-d1001", "Seeed reTerminal D1001", "ESP32-P4 (RISC-V)", "800x1280 portrait", "inset=0 (Lua full 800x1280 or 480x480 compat)", "touch, 6-axis IMU, ES8311 audio, battery, zero-compile Lua + WAMR"),
+    ("xiao-pocket", "Seeed XIAO Pocket", "ESP32-S3", "480x480 square", "inset=0", "touch, 6-axis IMU, audio, battery, native Pocket Lua 5.4.9"),
     ("metalio-claw4", "Metalio-Claw4", "ESP32-P4 (RISC-V)", "720x720 square", "inset=0", "5-pt touch, accel+mag, haptics, battery, GPIO"),
     ("m5stack-tab5", "M5Stack Tab5", "ESP32-P4 (RISC-V)", "720x1280 portrait", "inset=0", "5-pt touch, 6-axis IMU, battery, 20 GPIO"),
     ("ksdiy-p4c5", "KSDIY ESP32-P4C5", "ESP32-P4 (RISC-V)", "480x800 portrait", "inset=0", "touch, 6-axis IMU, battery"),
@@ -353,20 +354,125 @@ def capture_headless_screenshot(
         }
 
 
-def read_sdk_reference(topic: str = "overview") -> str:
-    topic_norm = (topic or "overview").strip().lower()
+def _read_pocket_lua_sdk_doc(topic: str) -> str:
+    if topic == "lua-examples":
+        import struct
+        import zipfile
+
+        chunks = ["# Pocket Lua Zero-Compile Examples (from artifacts/pocket-apps)", ""]
+        apps_dir = REPO_ROOT / "artifacts" / "pocket-apps"
+        for name in ("hello-lua.ccapp", "snake-touch.ccapp", "imu-indicator.ccapp"):
+            ccapp = apps_dir / name
+            if not ccapp.is_file():
+                continue
+            with zipfile.ZipFile(ccapp) as zf:
+                b = zf.read("app.lua.bundle")
+                _ver, cnt, _idx_bytes, _tot = struct.unpack_from("<HHII", b, 4)
+                cur = 16
+                for _ in range(cnt):
+                    plen, _, off, length = struct.unpack_from("<HHII", b, cur)
+                    p = b[cur + 44 : cur + 44 + plen].decode("utf-8", errors="replace")
+                    cur += 44 + plen
+                    if p == "lua/main.lua":
+                        src = b[off : off + length].decode("utf-8", errors="replace")
+                        chunks.append(f"## {name} (`lua/main.lua`)\n```lua\n{src}\n```")
+        return "\n\n".join(chunks)
+
+    if topic == "lua-ui":
+        sdk_path = REPO_ROOT / "artifacts" / "pocket-codecraft-sdk.json"
+        ui_src = ""
+        if sdk_path.is_file():
+            sdk_map = json.loads(sdk_path.read_text(encoding="utf-8"))
+            ui_src = str(sdk_map.get("sdk/codecraft/ui.lua") or "")
+        return (
+            "# Pocket Lua UI (`codecraft.ui` / CCUI v2)\n\n"
+            "## Core Widgets & Layout\n"
+            "- `ui.column(children, { gap=8, padding=0, main_align=0, cross_align=3 })` — vertical stack (`cross_align`: 0=start, 1=center, 2=end, 3=stretch)\n"
+            "- `ui.row(children, { gap=8, padding=0, main_align=0, cross_align=3 })` — horizontal stack\n"
+            "- `ui.stack(children, { padding=0, horizontal_align=0, vertical_align=0 })` — layered Z-stack\n"
+            "- `ui.list(children, opts)` — vertical list\n"
+            "- `ui.text(str, font_px, { bold=false, align=0|1|2, max_lines=0 })` — text label (`align`: 0=left, 1=center, 2=right; `<= 511` bytes)\n"
+            "- `ui.gauge(value, min, max, label)` — progress / meter bar\n"
+            "- `ui.space(px)` / `ui.expand(weight)` — fixed spacer / flexible weight spacer\n"
+            "- Size modifiers on any node: `.fixed(px)`, `.fill()`, `.weight(w)`\n"
+            "- `ui.button(label, width, height, selected)` — convenience canvas button\n"
+            "- `ui.hit_test({ x=..., y=..., width=..., height=... }, px, py)` — hit-test helper\n\n"
+            "## 2D Drawing Canvas (`ui.canvas(width, height)`)\n"
+            "- `ui.rgb(r, g, b)` -> RGB565 integer color (0..65535)\n"
+            "- `c = ui.canvas(w, h)` (up to 768 draw commands, encoded CCUI payload <= 49152 bytes):\n"
+            "  - `c.rect(x, y, w, h, filled, color)` — filled or stroked rectangle\n"
+            "  - `c.line(x1, y1, x2, y2, color)` — 1px line\n"
+            "  - `c.text(x, y, text, font_px, color)` — positioned text inside canvas\n"
+            "  - `c.sprite(x, y, ui.bitmap(bw, bh, rgb565_bytes, color_key))` — 1..64px RGB565 sprite\n"
+            "- Note: Use `cc.surface.width` and `cc.surface.height` so your canvas adapts cleanly to both D1001 `800x1280` (`surface: \"portrait\"`) and XIAO Pocket `480x480` (`surface: \"square\"`).\n\n"
+            + (f"## Reference: `sdk/codecraft/ui.lua`\n```lua\n{ui_src[:7000]}\n```\n" if ui_src else "")
+        )
+
+    return """# Pocket Lua 5.4.9 Zero-Compile SDK Reference (Default MicroPixel Vibe Coding Engine)
+
+Build interactive apps & games for **reTerminal D1001 (800x1280)** and **Seeed XIAO Pocket (480x480)** in pure Lua 5.4.9 — **zero compilation**, millisecond `.ccapp` packaging, instant browser preview, and one-click Web Serial deployment directly to hardware (no WASI-SDK, no clang, no `wamrc`).
+
+## Project Layout
+```text
+workspace-apps/<app-name>/
+├── app.json          # Manifest v4 ("runtime": "lua", "surface": "portrait"|"square", "targets": ["d1001", "pocket"])
+└── lua/
+    └── main.lua      # Entry module returning cc.app({ ... })
+```
+Additional Lua modules can be placed under `lua/<mod>.lua` and loaded with `require('<mod>')`.
+
+## App Lifecycle (`local cc = require('codecraft')`)
+Return `cc.app({ ... })` from `lua/main.lua`:
+- `on_start()` — called once after initial `cc.surface` (`{ width, height, revision }`) is delivered.
+- `on_input(event)` — touch & gesture events:
+  - `event.input_kind == 1`: **Tap** at `(event.x, event.y)` (logical coordinates matching `cc.surface.width x cc.surface.height`).
+  - `event.input_kind == 2`: **Touch / Swipe**:
+    - `event.code == 0`: pointer down / move at `(event.x, event.y)`
+    - `event.code == 1`: swipe Left
+    - `event.code == 2`: swipe Right
+    - `event.code == 3`: swipe Up
+    - `event.code == 4`: swipe Down
+- `on_timer(timer_id)` — called when a timer created with `cc.start_timer(delay_ms, period_ms)` fires (`cc.cancel_timer(id)` to stop).
+- `on_event(event)` — raw capability response/telemetry hook (forward to `require('pocket._rpc').dispatch(event)` when using `pocket.*` async APIs).
+- `on_suspend()` / `on_resume()` / `on_stop()` — lifecycle hooks.
+- `render()` — return a `codecraft.ui` root node; call `cc.invalidate()` whenever state changes to schedule a re-render.
+- `cc.log(msg)` — write to simulator DevTools & device serial log.
+- `cc.now_ms()` — monotonic milliseconds.
+
+## Built-in Hardware Capabilities (`require('pocket.*')`)
+Declare required/optional capabilities in `app.json` (`capabilities.required` / `capabilities.optional`):
+- `display.surface@1` — `cc.surface.width`, `cc.surface.height` (on D1001: `800x1280` when `surface: "portrait"`, or `480x480` scaled + bottom tactile D-Pad + live `FULL 800x1280` toggle when `surface: "square"`).
+- `input.gestures@1` — `require('pocket.input')` for tap/swipe helpers.
+- `imu.sample@1` — `require('pocket.imu')` (`imu.read(cb)`, `imu.subscribe(interval_ms, cb)` -> `{ ax_mg, ay_mg, az_mg, gx_mdps, gy_mdps, gz_mdps }`).
+- `audio.playback@1` — `require('pocket.audio')` (`audio.play_tone(freq_hz, duration_ms, cb)`, `audio.stop(cb)`).
+- `storage.kv@1` — `require('pocket.storage')` (`storage.get(key, cb)`, `storage.set(key, val, cb)`, `storage.delete(key, cb)` — NVS-backed on D1001).
+- `power.status@1` / `clock@1` / `device.status@1` — battery, wall clock, heap stats.
+
+## Hard Sandbox Constraints
+- Lua 5.4.9 sandbox: no `io`, `os.execute`, `debug`, `package.loadlib`, or raw sockets.
+- Keep `render()` fast and pure; total encoded CCUI payload must stay `<= 49152` bytes and canvas commands `< 768`.
+- On D1001 `surface: "portrait"` (800x1280), firmware automatically reserves top `64px` and bottom `96px` safe insets around the CCUI root so interactive areas never collide with MicroPixel's top Control Center or bottom Home swipe gesture; avoid placing critical touch targets in the bottom-right `480x480` mode pill (`x=620..780, y=1128..1184`).
+- Read more: `python3 scripts/vibe.py sdk lua-ui`, `python3 scripts/vibe.py sdk lua-examples`, `python3 scripts/vibe.py sdk boards`.
+"""
+
+
+def read_sdk_reference(topic: str = "lua") -> str:
+    topic_norm = (topic or "lua").strip().lower()
+    if topic_norm in ("lua", "lua-ui", "lua-examples"):
+        return _read_pocket_lua_sdk_doc(topic_norm)
     if topic_norm == "boards":
         lines = [
-            "# Supported MicroPixel Boards",
+            "# Supported MicroPixel & XIAO Pocket Boards",
             "",
-            "| Board ID | Device | Chip | Display | Safe Inset | Key Peripherals |",
+            "| Board ID | Device | Chip | Display | Safe Inset / Mode | Key Peripherals |",
             "|---|---|---|---|---|---|",
         ]
         for row in BOARD_SUMMARY:
             lines.append(f"| `{row[0]}` | {row[1]} | {row[2]} | {row[3]} | {row[4]} | {row[5]} |")
         lines.extend([
             "",
-            "Always read `const auto info = app.graphics().info();` at runtime and place interactive controls inside:",
+            "For **zero-compile Pocket Lua apps** (default): read `cc.surface.width` and `cc.surface.height` at runtime so your UI adapts cleanly to both `reterminal-d1001` (`800x1280` portrait or `480x480` compat) and `xiao-pocket` (`480x480` square).",
+            "For **C++23 Wasm apps** (optional): read `const auto info = app.graphics().info();` at runtime and place interactive controls inside:",
             "- `x in [info.safe_inset_left, info.width - info.safe_inset_right]`",
             "- `y in [info.safe_inset_top, info.height - info.safe_inset_bottom]`",
         ])
@@ -375,7 +481,7 @@ def read_sdk_reference(topic: str = "overview") -> str:
     try:
         mp_root = sim_bridge.resolve_micropixel_root()
     except RuntimeError as exc:
-        return f"SDK not found locally: {exc}"
+        return f"C++23 SDK not found locally (only needed for --runtime cpp): {exc}"
 
     sdk_dir = mp_root / "guest" / "sdk"
     topic_files: dict[str, list[Path]] = {
@@ -398,7 +504,7 @@ def read_sdk_reference(topic: str = "overview") -> str:
         ],
     }
     chosen = topic_files.get(topic_norm, topic_files["overview"])
-    chunks: list[str] = [f"# MicroPixel SDK Reference: {topic_norm}", f"SDK root: {sdk_dir}", ""]
+    chunks: list[str] = [f"# MicroPixel C++23 SDK Reference: {topic_norm}", f"SDK root: {sdk_dir}", ""]
     for p in chosen:
         if p.is_file():
             content = p.read_text(encoding="utf-8", errors="replace")
@@ -406,6 +512,15 @@ def read_sdk_reference(topic: str = "overview") -> str:
                 content = content[:12000] + "\n... (truncated; read full file directly if needed)\n"
             chunks.append(f"## {p.relative_to(mp_root)}\n```\n{content}\n```")
     return "\n\n".join(chunks)
+
+
+def _find_live_package(proj_dir: Path) -> Path | None:
+    live_dir = sim_bridge.BUILD_ROOT / "live" / sim_bridge._project_slug(proj_dir)
+    for ext in (".ccapp", ".mpxsim"):
+        cand = live_dir / f"{proj_dir.name}{ext}"
+        if cand.is_file():
+            return cand
+    return None
 
 
 def _write_png(png_bytes: bytes, out_path: Path) -> str:
@@ -420,30 +535,51 @@ def _print_json(obj: Any) -> None:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     built_now = ensure_simulator_built()
-    sdk_root = ensure_micropixel_sdk(allow_download=not args.skip_download)
-    wasi_sdk = ensure_wasi_sdk(allow_download=not args.skip_download)
+    pocket_wasm = REPO_ROOT / "artifacts" / "pocket-lua.wasm"
+    pocket_sdk = REPO_ROOT / "artifacts" / "pocket-codecraft-sdk.json"
+    lua_ready = pocket_wasm.is_file() and pocket_sdk.is_file()
+
+    result: dict[str, Any] = {
+        "ok": lua_ready,
+        "defaultRuntime": "lua",
+        "luaRuntimeReady": lua_ready,
+        "pocketLuaWasm": str(pocket_wasm) if pocket_wasm.is_file() else None,
+        "pocketCodecraftSdk": str(pocket_sdk) if pocket_sdk.is_file() else None,
+        "simulatorBuiltNow": built_now,
+    }
+    if not lua_ready:
+        result["error"] = "Missing bundled artifacts/pocket-lua.wasm or artifacts/pocket-codecraft-sdk.json"
+
+    if args.cpp:
+        sdk_root = ensure_micropixel_sdk(allow_download=not args.skip_download)
+        wasi_sdk = ensure_wasi_sdk(allow_download=not args.skip_download)
+        result["sdkRoot"] = str(sdk_root)
+        result["wasiSdk"] = str(wasi_sdk)
+
     discovered = sim_bridge.SimControlClient.discover_url()
     health = _sim_health(discovered)
-    _print_json(
-        {
-            "ok": True,
-            "sdkRoot": str(sdk_root),
-            "wasiSdk": str(wasi_sdk),
-            "simulatorBuiltNow": built_now,
-            "simulatorRunning": bool(health and health.get("ok")),
-            "simulatorUrl": discovered if (health and health.get("ok")) else None,
-        }
-    )
-    return 0
+    result["simulatorRunning"] = bool(health and health.get("ok"))
+    result["simulatorUrl"] = discovered if (health and health.get("ok")) else None
+    _print_json(result)
+    return 0 if result["ok"] else 1
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    res = sim_bridge.init_guest_project(
-        Path(args.directory),
-        app_id=args.app_id,
-        title=args.title,
-        version=args.version,
-    )
+    if args.runtime == "cpp":
+        res = sim_bridge.init_guest_project(
+            Path(args.directory),
+            app_id=args.app_id,
+            title=args.title,
+            version=args.version,
+        )
+    else:
+        res = sim_bridge.init_lua_project(
+            Path(args.directory),
+            app_id=args.app_id,
+            title=args.title,
+            version=args.version,
+            surface=args.surface,
+        )
     _print_json(res)
     return 0 if res.get("ok") else 1
 
@@ -463,11 +599,14 @@ def cmd_preview(args: argparse.Namespace) -> int:
 
     summary: dict[str, Any] = {
         "ok": True,
+        "runtime": build_res.get("runtime", "cpp"),
+        "packageFormat": build_res.get("packageFormat", "mpxsim"),
         "simulatorUrl": url,
         "board": board,
         "appId": build_res.get("appId"),
         "title": build_res.get("title"),
         "version": build_res.get("version"),
+        "ccappPath": build_res.get("ccappPath"),
         "mpxsimPath": build_res.get("mpxsimPath"),
         "buildMs": build_res.get("buildMs"),
         "reloadToken": build_res.get("reloadToken"),
@@ -495,7 +634,8 @@ def cmd_preview(args: argparse.Namespace) -> int:
             except Exception as exc:
                 summary["browserScreenshotError"] = str(exc)
 
-        hl = capture_headless_screenshot(Path(build_res["mpxsimPath"]), board=board, wait_ms=wait_ms)
+        pkg_path = Path(build_res["mpxsimPath"])
+        hl = capture_headless_screenshot(pkg_path, board=board, wait_ms=wait_ms)
         if hl.get("ok"):
             summary["screenshot"] = {
                 "source": "headless",
@@ -508,6 +648,8 @@ def cmd_preview(args: argparse.Namespace) -> int:
             if verdict:
                 summary["headlessPassed"] = verdict.get("passed")
                 summary["headlessDiagnostics"] = verdict.get("diagnostics")
+                if verdict.get("failures"):
+                    summary["headlessFailures"] = verdict.get("failures")
         else:
             summary["screenshotError"] = hl.get("error")
 
@@ -532,11 +674,11 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         if not proj_dir:
             _print_json({"ok": False, "error": "No browser tab connected and no project built yet."})
             return 1
-        mpxsim = sim_bridge.BUILD_ROOT / "live" / sim_bridge._project_slug(Path(proj_dir)) / f"{Path(proj_dir).name}.mpxsim"
-        if not mpxsim.is_file():
-            _print_json({"ok": False, "error": f"No built .mpxsim found at {mpxsim}"})
+        pkg_path = _find_live_package(Path(proj_dir))
+        if pkg_path is None:
+            _print_json({"ok": False, "error": f"No built .ccapp or .mpxsim found for {proj_dir}"})
             return 1
-        hl = capture_headless_screenshot(mpxsim, board=board)
+        hl = capture_headless_screenshot(pkg_path, board=board)
         if not hl.get("ok"):
             _print_json(hl)
             return 1
@@ -589,8 +731,11 @@ def cmd_interact(args: argparse.Namespace) -> int:
     if not proj_dir:
         _print_json({"ok": False, "error": "No browser tab connected and no project built."})
         return 1
-    mpxsim = sim_bridge.BUILD_ROOT / "live" / sim_bridge._project_slug(Path(proj_dir)) / f"{Path(proj_dir).name}.mpxsim"
-    hl = capture_headless_screenshot(mpxsim, board=board, wait_ms=settle_ms + 150, operations=ops)
+    pkg_path = _find_live_package(Path(proj_dir))
+    if pkg_path is None:
+        _print_json({"ok": False, "error": f"No built .ccapp or .mpxsim found for {proj_dir}"})
+        return 1
+    hl = capture_headless_screenshot(pkg_path, board=board, wait_ms=settle_ms + 150, operations=ops)
     if not hl.get("ok"):
         _print_json(hl)
         return 1
@@ -642,20 +787,28 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Zero-config MicroPixel Vibe Coding CLI for local AI agents.")
+    parser = argparse.ArgumentParser(
+        description="Zero-compile MicroPixel & XIAO Pocket Lua Vibe Coding CLI for local AI agents."
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_setup = sub.add_parser("setup", help="Verify/install MicroPixel Guest SDK, WASI-SDK, and Web Simulator build")
-    p_setup.add_argument("--skip-download", action="store_true", help="Fail instead of downloading missing SDK/WASI-SDK")
+    p_setup = sub.add_parser(
+        "setup",
+        help="Verify Web Simulator & bundled Pocket Lua 5.4.9 runtime (zero compiler download by default; pass --cpp for legacy C++23 WASI-SDK)",
+    )
+    p_setup.add_argument("--cpp", action="store_true", help="Also install optional C++23 Guest SDK and WASI-SDK 33")
+    p_setup.add_argument("--skip-download", action="store_true", help="Fail instead of downloading missing optional C++ SDK/WASI-SDK")
 
-    p_init = sub.add_parser("init", help="Scaffold a new MicroPixel C++23 Guest app")
+    p_init = sub.add_parser("init", help="Scaffold a new zero-compile Pocket Lua app (default) or optional C++23 Guest app")
     p_init.add_argument("directory", help="Target directory for the new app project")
+    p_init.add_argument("--runtime", choices=("lua", "cpp"), default="lua", help="App runtime (default: lua zero-compile)")
+    p_init.add_argument("--surface", choices=("portrait", "square", "landscape"), default="portrait", help="Lua display surface layout (default: portrait for D1001 800x1280; square for XIAO Pocket 480x480)")
     p_init.add_argument("--app-id", dest="app_id", default=None)
     p_init.add_argument("--title", default=None)
     p_init.add_argument("--version", default="0.1.0")
 
-    p_prev = sub.add_parser("preview", help="Build incrementally, hot-reload browser simulator, and capture screenshot")
-    p_prev.add_argument("project_dir", help="Path to MicroPixel project containing app.json")
+    p_prev = sub.add_parser("preview", help="Pack Lua .ccapp (zero-compile) or build C++ .mpxsim, hot-reload browser simulator, and capture screenshot")
+    p_prev.add_argument("project_dir", help="Path to app project containing lua/main.lua or app.json")
     p_prev.add_argument("--board", default="reterminal-d1001")
     p_prev.add_argument("--out", type=Path, default=None, help="Output PNG screenshot path")
     p_prev.add_argument("--force", action="store_true")
@@ -675,21 +828,21 @@ def main(argv: list[str] | None = None) -> int:
     p_int.add_argument("--no-screenshot", action="store_true")
 
     p_board = sub.add_parser("board", help="Switch active simulated hardware board and capture screenshot")
-    p_board.add_argument("board_id", help="Board ID (e.g. reterminal-d1001, metalio-claw4, esp-mosaico, sensecap-watcher)")
+    p_board.add_argument("board_id", help="Board ID (e.g. reterminal-d1001, xiao-pocket, metalio-claw4, esp-mosaico)")
     p_board.add_argument("--out", type=Path, default=None)
     p_board.add_argument("--no-screenshot", action="store_true")
 
-    p_logs = sub.add_parser("logs", help="Read simulator logs and panic/watchdog diagnostics")
+    p_logs = sub.add_parser("logs", help="Read simulator logs and runtime diagnostics")
     p_logs.add_argument("--after", type=int, default=0)
     p_logs.add_argument("--source", choices=("all", "app", "host", "abi"), default="all")
     p_logs.add_argument("--limit", type=int, default=100)
 
-    p_sdk = sub.add_parser("sdk", help="Print authoritative MicroPixel C++23 SDK reference")
+    p_sdk = sub.add_parser("sdk", help="Print authoritative Pocket Lua (default) or C++23 SDK reference")
     p_sdk.add_argument(
         "topic",
         nargs="?",
-        default="overview",
-        choices=("overview", "scene", "ui", "direct_surface", "input", "audio", "sensors", "storage", "boards", "examples"),
+        default="lua",
+        choices=("lua", "lua-ui", "lua-examples", "boards", "overview", "scene", "ui", "direct_surface", "input", "audio", "sensors", "storage", "examples"),
     )
 
     args = parser.parse_args(argv)

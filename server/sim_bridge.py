@@ -17,6 +17,8 @@ import mimetypes
 import os
 import queue
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -25,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,6 +53,7 @@ WATCH_IGNORED_DIRS = frozenset({
     "__pycache__",
 })
 WATCH_EXTENSIONS = frozenset({
+    ".lua",
     ".c",
     ".cc",
     ".cpp",
@@ -138,6 +142,365 @@ def snapshot_project_files(project_dir: Path) -> dict[str, tuple[int, int]]:
             rel = fpath.relative_to(project_dir).as_posix()
             snap[rel] = (st.st_mtime_ns, st.st_size)
     return snap
+
+
+POCKET_SDK_JSON_PATH = ARTIFACTS_ROOT / "pocket-codecraft-sdk.json"
+MAX_CCLP_SOURCE_BYTES = 262144
+MAX_CCLP_PACKAGE_BYTES = 524288
+MAX_CCLP_MODULES = 64
+
+
+def is_lua_project(project_dir: Path) -> bool:
+    """Return True if project_dir is a zero-compile Pocket Lua (.lua / .ccapp) app."""
+    if (project_dir / "lua" / "main.lua").is_file() or (project_dir / "main.lua").is_file():
+        return True
+    for name in ("app.json", "manifest.json"):
+        mp = project_dir / name
+        if mp.is_file():
+            try:
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    if str(data.get("runtime", "")).lower() == "lua":
+                        return True
+                    if str(data.get("format", "")).lower() in ("ccapp", "cclp", "lua"):
+                        return True
+                    if str(data.get("entry", "")).endswith((".lua.bundle", ".luap", ".lua")):
+                        return True
+            except Exception:
+                pass
+    return False
+
+
+def _sanitize_lua_app_id(raw: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw).strip("._-").lower()
+    if not cleaned:
+        return "local.lua_app"
+    if "." not in cleaned:
+        return f"local.{cleaned}"
+    return cleaned[:48]
+
+
+def init_lua_project(
+    directory: Path,
+    *,
+    app_id: str | None = None,
+    title: str | None = None,
+    version: str = "0.1.0",
+    surface: str = "portrait",
+) -> dict[str, Any]:
+    """Scaffold a zero-compile Pocket Lua 5.4.9 app (app.json + lua/main.lua) for D1001 & XIAO Pocket."""
+    target_dir = directory.expanduser().resolve()
+    lua_dir = target_dir / "lua"
+    lua_dir.mkdir(parents=True, exist_ok=True)
+
+    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", target_dir.name).strip("_").lower() or "lua_app"
+    resolved_id = _sanitize_lua_app_id(app_id or f"local.{slug}")
+    resolved_title = (title or target_dir.name.replace("-", " ").replace("_", " ").title()).strip() or "Pocket Lua App"
+    norm_surface = surface.lower().strip() if surface else "portrait"
+    if norm_surface not in ("portrait", "square", "landscape"):
+        norm_surface = "portrait"
+
+    manifest = {
+        "formatVersion": 4,
+        "abi": 1,
+        "runtime": "lua",
+        "id": resolved_id,
+        "name": resolved_title,
+        "version": version or "0.1.0",
+        "entry": "app.lua.bundle",
+        "surface": norm_surface,
+        "targets": ["d1001", "pocket"],
+        "capabilities": {
+            "required": ["display.surface@1"],
+            "optional": ["input.gestures@1", "imu.sample@1", "audio.playback@1", "storage.kv@1"],
+        },
+        "resources": {
+            "heapBytes": 262144,
+            "timers": 8,
+            "eventBytes": 4096,
+        },
+        "description": f"{resolved_title} (zero-compile Pocket Lua app)",
+    }
+
+    manifest_path = target_dir / "app.json"
+    main_lua_path = lua_dir / "main.lua"
+    if not manifest_path.exists():
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if not main_lua_path.exists():
+        title_escaped = resolved_title.replace("\\", "\\\\").replace("'", "\\'")
+        starter_lua = f"""local cc = require('codecraft')
+local ui = require('codecraft.ui')
+
+local taps = 0
+local last_event = 'Tap or swipe anywhere'
+
+local function surface_size()
+    local s = cc.surface or {{ width = 480, height = 480 }}
+    return s.width or 480, s.height or 480
+end
+
+local function render()
+    local w, h = surface_size()
+    local canvas_w = math.max(240, w - 48)
+    local canvas_h = math.max(180, math.min(360, math.floor(h * 0.38)))
+    local card = ui.canvas(canvas_w, canvas_h)
+    card.rect(0, 0, canvas_w, canvas_h, true, ui.rgb(20, 28, 40))
+    card.rect(0, 0, canvas_w, canvas_h, false, ui.rgb(58, 128, 224))
+    card.text(20, 24, 'Zero-Compile Lua 5.4', 22, ui.rgb(122, 210, 255))
+    card.text(20, 62, 'Surface: ' .. tostring(w) .. 'x' .. tostring(h), 18, ui.rgb(180, 200, 220))
+    card.text(20, 98, 'Taps: ' .. tostring(taps), 26, ui.rgb(86, 232, 168))
+    card.text(20, canvas_h - 40, last_event, 16, ui.rgb(156, 176, 200))
+
+    local root = ui.column({{
+        ui.text('{title_escaped}', 28, {{ align = 1, bold = true }}).fill(),
+        ui.space(12),
+        card,
+        ui.space(12),
+        ui.gauge(math.min(taps, 10), 0, 10, 'Progress (' .. tostring(math.min(taps, 10)) .. '/10)'),
+        ui.expand(1),
+        ui.text('Edit lua/main.lua for instant reload', 16, {{ align = 1 }}).fill(),
+    }}, {{ padding = 24, gap = 10, cross_align = 3 }})
+    root.fill()
+    return root
+end
+
+return cc.app({{
+    on_start = function()
+        cc.log('{title_escaped} started (Lua zero-compile)')
+    end,
+    on_input = function(event)
+        if event.input_kind == 1 then
+            taps = taps + 1
+            last_event = 'Tap at (' .. tostring(event.x or 0) .. ', ' .. tostring(event.y or 0) .. ')'
+            cc.invalidate()
+        elseif event.input_kind == 2 and (event.code or 0) > 0 then
+            local dirs = {{ [1] = 'Left', [2] = 'Right', [3] = 'Up', [4] = 'Down' }}
+            last_event = 'Swipe ' .. (dirs[event.code] or tostring(event.code))
+            cc.invalidate()
+        end
+    end,
+    render = render,
+    refresh_hint = 1,
+}})
+"""
+        main_lua_path.write_text(starter_lua, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "runtime": "lua",
+        "directory": str(target_dir),
+        "manifestPath": str(manifest_path),
+        "mainSourcePath": str(main_lua_path),
+        "appId": resolved_id,
+        "title": resolved_title,
+        "surface": norm_surface,
+    }
+
+
+def _pack_cclp_bytes(lua_modules: dict[str, bytes], assets: dict[str, bytes] | None = None) -> bytes:
+    """Deterministic CCLP v1/v2 builder matching packages/sim-core/src/pocket/ccapp.ts byte-for-byte."""
+    combined: dict[str, tuple[bytes, bool]] = {}
+    for name, raw in lua_modules.items():
+        if not raw:
+            raise ValueError(f"Empty Lua module: {name}")
+        combined[name] = (raw, False)
+    has_assets = False
+    for name, raw in (assets or {}).items():
+        key = name if name.startswith("assets/") else f"assets/{name}"
+        if not raw:
+            raise ValueError(f"Empty asset: {key}")
+        combined[key] = (raw, True)
+        has_assets = True
+
+    if not combined or len(combined) > MAX_CCLP_MODULES:
+        raise ValueError(f"CCLP module count must be 1..{MAX_CCLP_MODULES} (got {len(combined)})")
+
+    ordered = sorted(combined.keys())
+    encoded_paths = [p.encode("utf-8") for p in ordered]
+    index_bytes = sum(44 + len(ep) for ep in encoded_paths)
+    source_bytes = sum(len(combined[p][0]) for p in ordered if not combined[p][1])
+    payload_bytes = sum(len(combined[p][0]) for p in ordered)
+    total = 16 + index_bytes + payload_bytes
+    if source_bytes > MAX_CCLP_SOURCE_BYTES or total > MAX_CCLP_PACKAGE_BYTES:
+        raise ValueError(f"CCLP exceeds limits (source={source_bytes}, total={total})")
+
+    out = bytearray(total)
+    out[0:4] = b"CCLP"
+    struct.pack_into("<HHII", out, 4, 2 if has_assets else 1, len(ordered), index_bytes, total)
+
+    rec_cursor = 16
+    data_cursor = 16 + index_bytes
+    for name, path_bytes in zip(ordered, encoded_paths):
+        raw, _is_asset = combined[name]
+        digest = hashlib.sha256(raw).digest()
+        struct.pack_into("<HHII", out, rec_cursor, len(path_bytes), 0, data_cursor, len(raw))
+        out[rec_cursor + 12 : rec_cursor + 44] = digest
+        out[rec_cursor + 44 : rec_cursor + 44 + len(path_bytes)] = path_bytes
+        out[data_cursor : data_cursor + len(raw)] = raw
+        rec_cursor += 44 + len(path_bytes)
+        data_cursor += len(raw)
+
+    return bytes(out)
+
+
+def pack_lua_project_to_ccapp(
+    project_dir: Path,
+    *,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    """Zero-compile packager: bundles app.json + lua/**/*.lua + CodeCraft SDK into a .ccapp archive (<5 ms)."""
+    t0 = time.monotonic()
+    proj = project_dir.expanduser().resolve()
+
+    if not POCKET_SDK_JSON_PATH.is_file():
+        return {
+            "ok": False,
+            "runtime": "lua",
+            "projectDir": str(proj),
+            "error": f"Missing bundled CodeCraft SDK at {POCKET_SDK_JSON_PATH}",
+            "buildMs": int((time.monotonic() - t0) * 1000),
+        }
+
+    try:
+        base_sdk_raw = json.loads(POCKET_SDK_JSON_PATH.read_text(encoding="utf-8"))
+        if not isinstance(base_sdk_raw, dict):
+            raise ValueError("pocket-codecraft-sdk.json must be a JSON object")
+        lua_modules: dict[str, bytes] = {
+            str(k): str(v).encode("utf-8") for k, v in base_sdk_raw.items()
+        }
+
+        manifest_src: dict[str, Any] = {}
+        for mname in ("app.json", "manifest.json"):
+            mpath = proj / mname
+            if mpath.is_file():
+                parsed = json.loads(mpath.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    manifest_src = parsed
+                break
+
+        lua_dir = proj / "lua"
+        found_user_lua = False
+        if lua_dir.is_dir():
+            for lpath in sorted(lua_dir.rglob("*.lua")):
+                rel = lpath.relative_to(proj).as_posix()
+                lua_modules[rel] = lpath.read_bytes()
+                found_user_lua = True
+        if (proj / "main.lua").is_file() and "lua/main.lua" not in lua_modules:
+            lua_modules["lua/main.lua"] = (proj / "main.lua").read_bytes()
+            found_user_lua = True
+        if not found_user_lua or "lua/main.lua" not in lua_modules:
+            raise ValueError(f"Lua project requires lua/main.lua (or main.lua) under {proj}")
+
+        assets: dict[str, bytes] = {}
+        assets_dir = proj / "assets"
+        if assets_dir.is_dir():
+            for apath in sorted(assets_dir.rglob("*")):
+                if apath.is_file() and not apath.name.startswith("."):
+                    rel = apath.relative_to(proj).as_posix()
+                    raw = apath.read_bytes()
+                    if raw:
+                        assets[rel] = raw
+
+        cclp_bytes = _pack_cclp_bytes(lua_modules, assets)
+
+        app_id = _sanitize_lua_app_id(str(manifest_src.get("id") or manifest_src.get("app_id") or f"local.{proj.name}"))
+        title = str(manifest_src.get("name") or manifest_src.get("title") or proj.name).strip() or proj.name
+        version = str(manifest_src.get("version") or "0.1.0").strip() or "0.1.0"
+        surface = str(manifest_src.get("surface") or "portrait").strip().lower()
+        if surface not in ("portrait", "square", "landscape"):
+            surface = "portrait"
+        targets = manifest_src.get("targets")
+        if not isinstance(targets, list) or not targets:
+            targets = ["d1001", "pocket"]
+        entry_name = "app.lua.bundle"
+        caps = manifest_src.get("capabilities")
+        if not isinstance(caps, dict):
+            caps = {"required": ["display.surface@1"], "optional": []}
+
+        manifest: dict[str, Any] = {
+            "formatVersion": 4,
+            "abi": 1,
+            "runtime": "lua",
+            "id": app_id,
+            "name": title,
+            "version": version,
+            "entry": entry_name,
+            "surface": surface,
+            "targets": targets,
+            "capabilities": caps,
+            "resources": {
+                "sourceBytes": sum(len(v) for v in lua_modules.values()),
+                "moduleCount": len(lua_modules),
+                "heapBytes": int((manifest_src.get("resources") or {}).get("heapBytes", 262144)),
+                "timers": int((manifest_src.get("resources") or {}).get("timers", 8)),
+                "eventBytes": int((manifest_src.get("resources") or {}).get("eventBytes", 4096)),
+            },
+            "description": str(manifest_src.get("description") or ""),
+        }
+        manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        integrity_bytes = (
+            json.dumps(
+                {
+                    "algorithm": "sha256",
+                    "files": {
+                        "manifest.json": hashlib.sha256(manifest_bytes).hexdigest(),
+                        entry_name: hashlib.sha256(cclp_bytes).hexdigest(),
+                    },
+                },
+                indent=2,
+            )
+            + "\n"
+        ).encode("utf-8")
+
+        slug = _project_slug(proj)
+        work_out_dir = BUILD_ROOT / "live" / slug
+        work_out_dir.mkdir(parents=True, exist_ok=True)
+        ccapp_dest = (output_path or (work_out_dir / f"{proj.name}.ccapp")).resolve()
+        ccapp_dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_ccapp = ccapp_dest.with_suffix(".ccapp.tmp")
+
+        with zipfile.ZipFile(tmp_ccapp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            zf.writestr(entry_name, cclp_bytes)
+            zf.writestr("integrity.json", integrity_bytes)
+            zf.writestr("manifest.json", manifest_bytes)
+        tmp_ccapp.replace(ccapp_dest)
+
+        # Also persist a copy under <project_dir>/build/<name>.ccapp so the user always has it at hand.
+        persisted_path = ccapp_dest
+        if output_path is None:
+            proj_build_ccapp = proj / "build" / f"{proj.name}.ccapp"
+            proj_build_ccapp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ccapp_dest, proj_build_ccapp)
+            persisted_path = proj_build_ccapp.resolve()
+
+        ccapp_bytes = ccapp_dest.read_bytes()
+        total_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": True,
+            "runtime": "lua",
+            "packageFormat": "ccapp",
+            "projectDir": str(proj),
+            "appId": app_id,
+            "title": title,
+            "version": version,
+            "surface": surface,
+            "ccappPath": str(persisted_path),
+            "mpxsimPath": str(ccapp_dest),
+            "mpxsimBytes": len(ccapp_bytes),
+            "mpxsimSha256": hashlib.sha256(ccapp_bytes).hexdigest(),
+            "stdout": f"Packed zero-compile Lua .ccapp ({len(lua_modules)} modules, {len(ccapp_bytes)} bytes)",
+            "stderr": "",
+            "buildMs": total_ms,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "runtime": "lua",
+            "projectDir": str(proj),
+            "error": str(exc),
+            "buildMs": int((time.monotonic() - t0) * 1000),
+        }
 
 
 def init_guest_project(
@@ -250,14 +613,16 @@ def build_project_to_mpxsim(
     force: bool = False,
     output_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Incrementally build a MicroPixel Guest C++23 project into `.mpxsim` without requiring `wamrc`."""
+    """Build or pack a MicroPixel project: zero-compile Lua `.ccapp` fast path, or C++23 `.mpxsim`."""
     t0 = time.monotonic()
     proj = project_dir.expanduser().resolve()
+    if is_lua_project(proj):
+        return pack_lua_project_to_ccapp(proj, output_path=output_path)
     if not (proj / "app.json").is_file():
         return {
             "ok": False,
             "projectDir": str(proj),
-            "error": f"Not a MicroPixel project (missing {proj / 'app.json'})",
+            "error": f"Not a MicroPixel project (missing {proj / 'app.json'} or {proj / 'lua' / 'main.lua'})",
             "buildMs": 0,
         }
 
@@ -378,7 +743,7 @@ def _detect_default_cjk_font_pack(project_dir: Path, title: str | None = None) -
     samples: list[str] = []
     if title:
         samples.append(title)
-    for rel in ("app.json", "src/main.cpp"):
+    for rel in ("app.json", "manifest.json", "lua/main.lua", "main.lua", "src/main.cpp"):
         cand = project_dir / rel
         if cand.is_file():
             try:
@@ -749,6 +1114,8 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
             if route == "/api/sim/session.json":
                 with state.lock:
                     has_local = state.local_mpxsim is not None and state.local_mpxsim.is_file()
+                    is_ccapp = bool(has_local and state.local_mpxsim and state.local_mpxsim.suffix.lower() == ".ccapp")
+                    local_url = ("/api/sim/local-app.ccapp" if is_ccapp else "/api/sim/local-app.mpxsim") if has_local else None
                     has_font = state.font_pack is not None and state.font_pack.is_file()
                     self._send_json(
                         {
@@ -756,7 +1123,9 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                             "board": state.board,
                             "projectDir": str(state.project_dir) if state.project_dir else None,
                             "hasLocalApp": has_local,
-                            "localAppUrl": "/api/sim/local-app.mpxsim" if has_local else None,
+                            "localAppUrl": local_url,
+                            "localAppFileName": state.local_mpxsim.name if has_local and state.local_mpxsim else None,
+                            "localAppFormat": ("ccapp" if is_ccapp else "mpxsim") if has_local else None,
                             "localAppSha256": state.local_mpxsim_sha256 if has_local else None,
                             "hasFontPack": has_font,
                             "fontPackUrl": "/api/sim/font-pack" if has_font else None,
@@ -766,7 +1135,7 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                     )
                 return
 
-            if route == "/api/sim/local-app.mpxsim":
+            if route in ("/api/sim/local-app.mpxsim", "/api/sim/local-app.ccapp"):
                 with state.lock:
                     local_path = state.local_mpxsim
                 if not local_path or not local_path.is_file():
@@ -808,13 +1177,17 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                 state.mark_browser_seen()
                 with state.lock:
                     has_local = state.local_mpxsim is not None and state.local_mpxsim.is_file()
+                    is_ccapp = bool(has_local and state.local_mpxsim and state.local_mpxsim.suffix.lower() == ".ccapp")
+                    local_url = ("/api/sim/local-app.ccapp" if is_ccapp else "/api/sim/local-app.mpxsim") if has_local else None
                     has_font = state.font_pack is not None and state.font_pack.is_file()
                     payload = {
                         "serverId": state.server_id,
                         "commands": state.drain_commands(),
                         "reloadToken": state.reload_token,
                         "hasLocalApp": has_local,
-                        "localAppUrl": "/api/sim/local-app.mpxsim" if has_local else None,
+                        "localAppUrl": local_url,
+                        "localAppFileName": state.local_mpxsim.name if has_local and state.local_mpxsim else None,
+                        "localAppFormat": ("ccapp" if is_ccapp else "mpxsim") if has_local else None,
                         "localAppSha256": state.local_mpxsim_sha256 if has_local else None,
                         "hasFontPack": has_font,
                         "fontPackUrl": "/api/sim/font-pack" if has_font else None,
@@ -938,13 +1311,23 @@ def make_handler_class(state: SimBridgeState, static_root: Path):
                 if not raw_dir:
                     self._send_json({"ok": False, "error": "directory is required"}, HTTPStatus.BAD_REQUEST)
                     return
-                res = init_guest_project(
-                    Path(raw_dir),
-                    app_id=body.get("appId") or None,
-                    title=body.get("title") or None,
-                    version=str(body.get("version") or "0.1.0"),
-                    mp_root=state.mp_root,
-                )
+                runtime = str(body.get("runtime") or "lua").strip().lower()
+                if runtime == "cpp":
+                    res = init_guest_project(
+                        Path(raw_dir),
+                        app_id=body.get("appId") or None,
+                        title=body.get("title") or None,
+                        version=str(body.get("version") or "0.1.0"),
+                        mp_root=state.mp_root,
+                    )
+                else:
+                    res = init_lua_project(
+                        Path(raw_dir),
+                        app_id=body.get("appId") or None,
+                        title=body.get("title") or None,
+                        version=str(body.get("version") or "0.1.0"),
+                        surface=str(body.get("surface") or "portrait"),
+                    )
                 status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
                 self._send_json(res, status)
                 return

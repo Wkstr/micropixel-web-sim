@@ -320,6 +320,43 @@ class VibeCliAndWatcherTest(unittest.TestCase):
             finally:
                 server.shutdown()
 
+    def test_lua_zero_compile_init_pack_and_headless_preview(self) -> None:
+        lua_doc = vibe.read_sdk_reference("lua")
+        self.assertIn("Pocket Lua 5.4.9", lua_doc)
+        self.assertIn("codecraft", lua_doc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "vibe-lua-demo"
+            init_res = sim_bridge.init_lua_project(proj, app_id="local.vibe_demo", title="Vibe Lua", surface="portrait")
+            self.assertTrue(init_res["ok"])
+            self.assertEqual(init_res["runtime"], "lua")
+            self.assertTrue(sim_bridge.is_lua_project(proj))
+
+            snap = sim_bridge.snapshot_project_files(proj)
+            self.assertIn("app.json", snap)
+            self.assertIn("lua/main.lua", snap)
+
+            out_ccapp = Path(tmp) / "vibe-lua-demo.ccapp"
+            pack_res = sim_bridge.build_project_to_mpxsim(proj, output_path=out_ccapp)
+            self.assertTrue(pack_res["ok"], pack_res)
+            self.assertEqual(pack_res["runtime"], "lua")
+            self.assertEqual(pack_res["packageFormat"], "ccapp")
+            self.assertTrue(out_ccapp.is_file())
+
+            hl_initial = vibe.capture_headless_screenshot(out_ccapp, board="reterminal-d1001", wait_ms=100)
+            self.assertTrue(hl_initial["ok"], hl_initial)
+            self.assertEqual(hl_initial["width"], 800)
+            self.assertEqual(hl_initial["height"], 1280)
+
+            hl_tapped = vibe.capture_headless_screenshot(
+                out_ccapp,
+                board="reterminal-d1001",
+                wait_ms=100,
+                operations=[{"type": "tap", "x": 400, "y": 500}],
+            )
+            self.assertTrue(hl_tapped["ok"], hl_tapped)
+            self.assertNotEqual(hl_initial["sha256"], hl_tapped["sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()

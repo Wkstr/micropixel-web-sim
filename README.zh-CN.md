@@ -6,25 +6,26 @@
 [![Deploy to GitHub Pages](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-面向 [MicroPixel](https://micropixel.ai) Guest WebAssembly 应用（ABI 2.0）的纯浏览器与 Node.js 无头模拟器——无需实体 ESP32 开发板、ESP-IDF 或 `wamrc` 即可运行与调试应用。
+面向 **免编译 Pocket Lua 5.4.9（`.lua` / `.ccapp`）** 与 [MicroPixel](https://micropixel.ai) Guest WebAssembly（ABI 2.0）应用的纯浏览器与 Node.js 无头模拟器——无需实体 ESP32 开发板、无需 C++ 编译器/WASI-SDK、无需 ESP-IDF 或 `wamrc` 即可开发、预览并一键下发应用。
 
 **在线体验：** https://wkstr.github.io/micropixel-web-sim/
 
 https://github.com/user-attachments/assets/b5e11390-ce47-4538-ad5f-9e965826ea42
 
-## 一句话用 AI 开发 MicroPixel 应用（零配置 Vibe Coding）
+## 一句话用 AI 开发免编译 Lua 应用（零配置 Vibe Coding）
 
-无需实体开发板、无需手动安装 `wamrc` 或配置 MCP，直接把下面这段提示词复制给 **Claude Code / Cursor / Codex / Antigravity / pi**（首次自动克隆，后续自动复用本地仓库）：
+无需实体开发板、无需 C++ 编译器 / WASI-SDK / `wamrc`、无需配置 MCP，直接把下面这段提示词复制给 **Claude Code / Cursor / Codex / Antigravity / pi**（首次自动克隆，后续自动复用本地仓库）：
 
 ```text
-如果当前目录或 `./micropixel-web-sim` 已有仓库则直接复用（保留已有改动，无需重复克隆），否则用 `--depth 1` 克隆 https://github.com/Wkstr/micropixel-web-sim 。先阅读仓库内的 `AGENTS.md` 和 `.agents/skills/micropixel-vibe-coding/SKILL.md` 并按其中流程执行：先检查 `workspace-apps/` 下的现有项目，再询问我要新建什么 MicroPixel 应用/游戏还是继续修改已有应用，以及目标板型（默认 reTerminal D1001），随后自主完成环境准备、开发、模拟器视觉自检与交付，未经确认不烧录真机。
+如果当前目录或 `./micropixel-web-sim` 已有仓库则直接复用（保留已有改动，无需重复克隆），否则用 `--depth 1` 克隆 https://github.com/Wkstr/micropixel-web-sim 。先阅读仓库内的 `AGENTS.md` 和 `.agents/skills/micropixel-vibe-coding/SKILL.md` 并严格按其中「Lua 优先、免编译」流程执行：默认使用纯 Lua 5.4.9 脚本（`lua/main.lua` -> `.ccapp`，无需编译，除非我明确要求才用 C++）。先检查 `workspace-apps/` 下的现有项目，再询问我要新建什么应用/游戏还是修改已有应用，以及目标板型（默认 reTerminal D1001），随后自主完成环境检查、Lua 开发、毫秒级 `.ccapp` 打包、模拟器视觉与交互自检并交付，未经确认不烧录真机。
 ```
 
-> 如果你已经在克隆好的 `micropixel-web-sim` 目录中启动了 AI 工具，无需再贴整段提示词，直接说「帮我做一个 xxx 应用」或「修改 `workspace-apps/xxx`」即可（工具会自动读取 `AGENTS.md` 与 `.agents/skills/`）。
+> 如果你已经在克隆好的 `micropixel-web-sim` 目录中启动了 AI 工具，无需再贴整段提示词，直接说「帮我做一个 xxx 应用」或「修改 `workspace-apps/xxx`」即可（工具会自动读取 `AGENTS.md` 与 `.agents/skills/`，默认用免编译 Lua 开发）。
 
 ## 核心特性
 
-- **原生 Guest Wasm 沙箱执行**：在独立 Web Worker 中原生运行 `.wasm` / `.mpxsim` 应用（主路径 `SharedArrayBuffer` + `Atomics.wait`，静态托管由 `coi-serviceworker.js` 自动激活并支持 WebAssembly JSPI 回退），内置 3000 ms Watchdog 死循环强杀。
+- **免编译 Pocket Lua 5.4.9 Vibe Coding（默认主路径）**：内置 `artifacts/pocket-lua.wasm` 与 `artifacts/pocket-codecraft-sdk.json`，纯 Lua 脚本（`codecraft` / `codecraft.ui` / `pocket.*`）同时兼容 **reTerminal D1001（800×1280）** 与 **Seeed XIAO Pocket（480×480）**，毫秒级打包 `.ccapp` 热重载预览，并可直接通过 Web Serial 免编译下发到 D1001 真机（无需 `wamrc`）。
+- **原生 Guest Wasm 沙箱执行（可选 C++23）**：在独立 Web Worker 中原生运行 `.wasm` / `.mpxsim` 应用（主路径 `SharedArrayBuffer` + `Atomics.wait`，静态托管由 `coi-serviceworker.js` 自动激活并支持 WebAssembly JSPI 回退），内置 3000 ms Watchdog 死循环强杀。
 - **真机同源 LVGL 9.6 D1001 系统 UI**：`artifacts/micropixel-sysui.wasm` 直接编译自 MicroPixel `portrait_800x1280` 的真实 `SquareSystemUi`（3 列应用大厅、顶部下拉控制中心、系统设置、3 套主题、5 语言切换，以及底部上滑/Home 挂起返回大厅——保留实时画面缩略图与零状态丢失秒级恢复）。
 - **同源渲染与音频内核**：`artifacts/micropixel-core.wasm` 由 MicroPixel 真机零 ESP 依赖 C++23 源码直接编译，完整复用 `GuestScene`、`AppSurfaceCompositor`、`SoftwarePixelCompositor`、全部 10 种 DirectSurface `raster_kernels`、字体光栅化与 4 波形 `AudioMixer`。
 - **D1001 外设仿真与调试工具**：内置 LSM6DS3TR-C 6 轴 IMU 二维倾角交互面板（含 8 字形轨迹与 CSV/JSON 轨迹回放）、Suspend/Resume（冻结单调时钟）、虚拟 GPIO/电池/震动马达/游戏手柄、PNG 截图、60 FPS 录屏、IndexedDB 私有 KV 持久化（严格复现 `runtime_nvs` 配额）及按需采样的 DevTools。
@@ -34,7 +35,8 @@ https://github.com/user-attachments/assets/b5e11390-ce47-4538-ad5f-9e965826ea42
 
 | 板型 ID | 设备名称 | 芯片 | 分辨率与格式 | 屏幕形态 / 安全区 | 特征外设 |
 |---|---|---|---|---|---|
-| `reterminal-d1001` *(默认)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | 竖屏，自带 SVG 外壳 | 3 点触控、LSM6DS3TR-C 6 轴 IMU、ES8311 音频、电池、电源键 |
+| `reterminal-d1001` *(默认)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | 竖屏，自带 SVG 外壳 | 3 点触控、LSM6DS3TR-C 6 轴 IMU、ES8311 音频、电池、电源键、免编译 Lua + WAMR 双引擎 |
+| `xiao-pocket` | Seeed XIAO Pocket | ESP32-S3 | 480×480 (RGB565) | 方形 | 触控、6 轴 IMU、音频、电池、原生 Pocket Lua 5.4.9 |
 | `metalio-claw4` | Metalio-Claw4 | ESP32-P4 | 720×720 (BGR888) | 方形 | 5 点触控、加速度+磁力计、马达、电池、GPIO |
 | `m5stack-tab5` | M5Stack Tab5 | ESP32-P4 | 720×1280 (RGB565) | 竖屏 | 5 点触控、6 轴 IMU、电池、20 路 GPIO |
 | `ksdiy-p4c5` / `ksdiy-p4c5-landscape` | KSDIY ESP32-P4C5 | ESP32-P4 | 480×800 / 800×480 | 竖屏 / 横屏 | 触控、6 轴 IMU、电池 |
@@ -84,16 +86,16 @@ pnpm run serve
 pnpm run dev
 ```
 
-## AI Vibe Coding（通用 Skill + `scripts/vibe.py`）
+## AI Vibe Coding（Lua 免编译通用 Skill + `scripts/vibe.py`）
 
-不依赖任何 MCP 配置，适用于 **pi / Claude Code / Cursor / Codex / Antigravity / OpenCode** 等任意本地 AI 编程工具（仓库自带 `AGENTS.md`、`CLAUDE.md` 与 `.agents/skills/micropixel-vibe-coding/SKILL.md`）：
+不依赖任何 MCP 配置，也无需安装 C++ 编译器，适用于 **pi / Claude Code / Cursor / Codex / Antigravity / OpenCode** 等任意本地 AI 编程工具（仓库自带 `AGENTS.md`、`CLAUDE.md` 与 `.agents/skills/micropixel-vibe-coding/SKILL.md`）：
 
-1. **一句话开干**：直接把顶部的一句话提示词发给你的 AI 工具即可，AI 会自动调用 `python3 scripts/vibe.py` 完成环境准备、增量编译、浏览器热重载、截屏视觉自检与交互测试。
-2. **手动监听模式（可选）**：也可以直接监听某个本地项目并自动打开浏览器：
+1. **一句话开干**：直接把顶部的一句话提示词发给你的 AI 工具即可，AI 会默认编写纯 **Pocket Lua 5.4.9**（`lua/main.lua`），调用 `python3 scripts/vibe.py` 毫秒级免编译打包 `.ccapp`、热重载浏览器预览并完成截屏视觉与交互自检。
+2. **手动监听模式（可选）**：也可以直接监听某个本地 Lua 项目并自动打开浏览器：
    ```bash
-   python3 server/sim_bridge.py --project /path/to/my-app --watch --open
+   python3 server/sim_bridge.py --project /path/to/my-lua-app --watch --open
    ```
-   预览满意后，点击浏览器顶栏 **部署到真机**，页面将按需懒加载纯浏览器 `wamrc-riscv32.wasm`（支持 Cache Storage 离线缓存）并经 Web Serial 直接刷入 RISC-V 开发板（D1001 / Claw4 / Tab5 / P4C5 / Mosaico）。
+   预览满意后，点击浏览器顶栏 **部署到真机**：Lua `.ccapp` 应用无需 `wamrc` 编译，直接封装为 `MPXBNDL` 经 Web Serial 秒级下发至 D1001 真机（传统 C++ `.mpxsim` 应用仍保留浏览器内置 `wamrc-riscv32.wasm` 编译刷机能力）。
 3. **远程 SSH 开发预览与刷机**：如果 AI 和模拟器跑在远程 Linux/SSH 服务器上，在本地电脑执行端口转发：
    ```bash
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 USER@HOST

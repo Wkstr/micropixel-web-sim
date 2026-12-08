@@ -6,25 +6,26 @@
 [![Deploy to GitHub Pages](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Wkstr/micropixel-web-sim/actions/workflows/deploy-pages.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Run [MicroPixel](https://micropixel.ai) Guest WebAssembly apps (ABI 2.0) directly in the browser or headless in Node.js — no physical ESP32 board, ESP-IDF, or `wamrc` required.
+Run **zero-compile Pocket Lua 5.4.9** (`.lua` / `.ccapp`) and [MicroPixel](https://micropixel.ai) Guest WebAssembly (ABI 2.0) apps directly in the browser or headless in Node.js — no physical ESP32 board, compiler, WASI-SDK, ESP-IDF, or `wamrc` required.
 
 **Live Demo:** https://wkstr.github.io/micropixel-web-sim/
 
 https://github.com/user-attachments/assets/b5e11390-ce47-4538-ad5f-9e965826ea42
 
-## One-Sentence AI Vibe Coding Prompt (Zero Setup)
+## One-Sentence AI Vibe Coding Prompt (Lua-First, Zero Compile)
 
-No physical board, no local `wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity / pi** (works both for first-time setup and subsequent apps):
+No physical board, no C++ compiler, no WASI-SDK/`wamrc`, and no manual MCP setup required—paste this prompt into **Claude Code / Cursor / Codex / Antigravity / pi** (works both for first-time setup and subsequent apps):
 
 ```text
-Use the existing local `micropixel-web-sim` repo if already present (in the current directory or `./micropixel-web-sim`, preserving existing changes), otherwise clone https://github.com/Wkstr/micropixel-web-sim with `--depth 1`. Read its `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md` and follow that workflow: first check `workspace-apps/` and ask me whether to build a new MicroPixel app/game or update an existing one (plus target board, default: reTerminal D1001), then set up, develop, visually verify in the simulator, and ask before flashing.
+Use the existing local `micropixel-web-sim` repo if already present (in the current directory or `./micropixel-web-sim`, preserving existing changes), otherwise clone https://github.com/Wkstr/micropixel-web-sim with `--depth 1`. Read its `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md` and follow that Lua-first zero-compile workflow: build apps in pure Pocket Lua 5.4.9 (`lua/main.lua` -> `.ccapp`, no C++ compilation unless I explicitly ask). First check `workspace-apps/` and ask me whether to create a new app/game or update an existing one (plus target board, default: reTerminal D1001), then verify setup, write Lua, pack `.ccapp` with zero compilation, visually verify in the simulator, and ask before flashing.
 ```
 
-> Already inside the cloned `micropixel-web-sim` directory? You can skip the prompt and simply tell your agent what app to build or edit—it auto-loads `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md`.
+> Already inside the cloned `micropixel-web-sim` directory? You can skip the prompt and simply tell your agent what Lua app to build or edit—it auto-loads `AGENTS.md` and `.agents/skills/micropixel-vibe-coding/SKILL.md`.
 
 ## Highlights
 
-- **Native Guest Wasm execution**: Runs MicroPixel `.wasm` / `.mpxsim` apps inside an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path, with `coi-serviceworker.js` and automatic WebAssembly JSPI fallback) with a 3000 ms Watchdog kill switch.
+- **Zero-compile Pocket Lua 5.4.9 Vibe Coding (Default)**: Bundled `artifacts/pocket-lua.wasm` + `artifacts/pocket-codecraft-sdk.json` run pure Lua apps (`codecraft`, `codecraft.ui`, `pocket.*`) identically on **reTerminal D1001 (800×1280)** and **Seeed XIAO Pocket (480×480)**—pack `.ccapp` in milliseconds with zero C++ toolchain and deploy directly to D1001 over Web Serial without `wamrc`.
+- **Native Guest Wasm execution (Optional C++23)**: Runs MicroPixel `.wasm` / `.mpxsim` apps inside an isolated Web Worker (`SharedArrayBuffer` + `Atomics.wait` primary path, with `coi-serviceworker.js` and automatic WebAssembly JSPI fallback) with a 3000 ms Watchdog kill switch.
 - **Real LVGL 9.6 D1001 System UI**: `artifacts/micropixel-sysui.wasm` runs MicroPixel's actual `portrait_800x1280` `SquareSystemUi` (3-column App Hall, pull-down Control Center, System Settings, 3 themes, 5-locale i18n, and Suspend-to-Hall with live frozen app thumbnails and instant resume).
 - **Pixel- and sample-accurate core**: Uses `artifacts/micropixel-core.wasm` compiled directly from MicroPixel's C++23 `GuestScene`, `AppSurfaceCompositor`, `SoftwarePixelCompositor`, all 10 DirectSurface `raster_kernels`, font rasterizer, and 4-waveform `AudioMixer`.
 - **D1001 hardware fidelity & virtual peripherals**: Interactive LSM6DS3TR-C 6-axis IMU tilt pad (plus Figure-8 preset and CSV/JSON trajectory playback), Suspend/Resume with frozen monotonic clock, GPIO/Battery/Haptics/Gamepad controls, PNG screenshot, 60 FPS video recording, IndexedDB KV persistence (`runtime_nvs` quotas), and an on-demand DevTools drawer (Console, ABI Trace, FPS/dirty-rect heatmap, Quotas).
@@ -34,7 +35,8 @@ Use the existing local `micropixel-web-sim` repo if already present (in the curr
 
 | Board ID | Device | MCU | Display | Shape / Safe Inset | Key Peripherals |
 |---|---|---|---|---|---|
-| `reterminal-d1001` *(default)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | Rect, SVG bezel | 3-pt touch, LSM6DS3TR-C 6-axis IMU, ES8311 audio, battery, power key |
+| `reterminal-d1001` *(default)* | Seeed reTerminal D1001 | ESP32-P4 | 800×1280 (RGB565) | Rect, SVG bezel | 3-pt touch, LSM6DS3TR-C 6-axis IMU, ES8311 audio, battery, power key, zero-compile Lua + WAMR |
+| `xiao-pocket` | Seeed XIAO Pocket | ESP32-S3 | 480×480 (RGB565) | Square | Touch, 6-axis IMU, audio, battery, native Pocket Lua 5.4.9 |
 | `metalio-claw4` | Metalio-Claw4 | ESP32-P4 | 720×720 (BGR888) | Square | 5-pt touch, Accel+Mag, Haptics, Battery, GPIO |
 | `m5stack-tab5` | M5Stack Tab5 | ESP32-P4 | 720×1280 (RGB565) | Portrait | 5-pt touch, 6-axis IMU, Battery, 20× GPIO |
 | `ksdiy-p4c5` / `ksdiy-p4c5-landscape` | KSDIY ESP32-P4C5 | ESP32-P4 | 480×800 / 800×480 | Portrait / Landscape | Touch, 6-axis IMU, Battery |
@@ -84,16 +86,16 @@ For frontend hot module replacement:
 pnpm run dev
 ```
 
-## AI Vibe Coding (Universal Skill + `scripts/vibe.py`)
+## AI Vibe Coding (Lua-First Zero-Compile Skill + `scripts/vibe.py`)
 
-Zero MCP configuration required—works identically across **pi / Claude Code / Cursor / Codex / Antigravity / OpenCode** via standard `AGENTS.md`, `CLAUDE.md`, `.agents/skills/micropixel-vibe-coding/SKILL.md`, and `scripts/vibe.py`:
+Zero MCP configuration and zero C++ compiler required—works identically across **pi / Claude Code / Cursor / Codex / Antigravity / OpenCode** via standard `AGENTS.md`, `CLAUDE.md`, `.agents/skills/micropixel-vibe-coding/SKILL.md`, and `scripts/vibe.py`:
 
-1. **One-Sentence Start**: Paste the prompt at the top of this README into your AI coding agent; it automatically runs `python3 scripts/vibe.py` for SDK setup, incremental builds, browser hot-reload, PNG screenshot verification, and interaction checks.
+1. **One-Sentence Start**: Paste the prompt at the top of this README into your AI coding agent; it writes pure **Pocket Lua 5.4.9** (`lua/main.lua`), packs `.ccapp` in milliseconds via `python3 scripts/vibe.py`, hot-reloads the browser simulator, and runs PNG screenshot + interaction checks.
 2. **Manual Watch Mode (optional)**:
    ```bash
-   python3 server/sim_bridge.py --project /path/to/my-app --watch --open
+   python3 server/sim_bridge.py --project /path/to/my-lua-app --watch --open
    ```
-   When happy with the preview, click **Deploy** in the simulator toolbar to lazily load `wamrc-riscv32.wasm` in-browser (cached in Cache Storage) and flash directly over Web Serial to RISC-V hardware (D1001 / Claw4 / Tab5 / P4C5 / Mosaico).
+   When happy with the preview, click **Deploy** in the simulator toolbar: Lua `.ccapp` apps wrap directly into a zero-compile `MPXBNDL` and flash over Web Serial to D1001 in < 1 second (legacy C++ `.mpxsim` apps still lazily load `wamrc-riscv32.wasm` in-browser).
 3. **Remote SSH Preview & Web Serial Flashing**: If running the agent/simulator on a remote SSH server, forward port `4178` from your local computer:
    ```bash
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 USER@HOST

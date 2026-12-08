@@ -4364,6 +4364,8 @@ async function init(): Promise<void> {
           board?: string;
           hasLocalApp?: boolean;
           localAppUrl?: string | null;
+          localAppFileName?: string | null;
+          localAppFormat?: string | null;
           localAppSha256?: string | null;
           hasFontPack?: boolean;
           fontPackUrl?: string | null;
@@ -4413,7 +4415,10 @@ async function init(): Promise<void> {
         let lastFailedReloadKey = "";
         if (willLoadInitialLocal && sess.localAppUrl) {
           try {
-            await loadAndRunUrl(`${sess.localAppUrl}?t=${encodeURIComponent(lastReloadKey)}`, "local-app.mpxsim");
+            const initLabel =
+              sess.localAppFileName ||
+              (sess.localAppUrl.toLowerCase().includes(".ccapp") ? "local-app.ccapp" : "local-app.mpxsim");
+            await loadAndRunUrl(`${sess.localAppUrl}?t=${encodeURIComponent(lastReloadKey)}`, initLabel);
           } catch (err) {
             lastFailedReloadKey = lastReloadKey;
             lastReloadKey = "";
@@ -4507,6 +4512,8 @@ async function init(): Promise<void> {
               reloadToken?: number;
               hasLocalApp?: boolean;
               localAppUrl?: string | null;
+              localAppFileName?: string | null;
+              localAppFormat?: string | null;
               localAppSha256?: string | null;
               hasFontPack?: boolean;
               fontPackUrl?: string | null;
@@ -4579,14 +4586,18 @@ async function init(): Promise<void> {
             let reloadError = "";
             if (shouldHotReload && pollData.localAppUrl) {
               try {
+                const reloadLabel =
+                  pollData.localAppFileName ||
+                  (pollData.localAppUrl.toLowerCase().includes(".ccapp") ? "local-app.ccapp" : "local-app.mpxsim");
                 await loadAndRunUrl(
                   `${pollData.localAppUrl}?t=${encodeURIComponent(nextReloadKey)}`,
-                  "local-app.mpxsim",
+                  reloadLabel,
                 );
                 lastReloadKey = nextReloadKey;
                 lastFailedReloadKey = "";
                 const msNote = bs?.buildMs ? ` (${bs.buildMs}ms)` : "";
-                showToast(`Hot-reloaded ${currentPkg?.title || "local app"}${msNote}`, "ok");
+                const loadedTitle = pocketLuaRunner.currentApp?.title || currentPkg?.title || "local app";
+                showToast(`Hot-reloaded ${loadedTitle}${msNote}`, "ok");
               } catch (err) {
                 reloadOk = false;
                 reloadError = err instanceof Error ? err.message : String(err);
@@ -4656,7 +4667,13 @@ async function init(): Promise<void> {
                     await renderBoardShell();
                     renderPeripheralsPanel();
                     syncUrlParams();
-                    if (currentPkg) {
+                    if (pocketLuaRunner.isRunning && lastPocketLuaSource) {
+                      await launchPocketLuaBytes(
+                        lastPocketLuaSource.bytes,
+                        lastPocketLuaSource.fileName,
+                        lastPocketLuaSource.catalogId,
+                      );
+                    } else if (currentPkg) {
                       await syncBoardSysUi(false);
                       setLauncherVisible(false);
                       router.setPresenterPaused(false);
@@ -4695,6 +4712,13 @@ async function init(): Promise<void> {
                 }
               } else if (cmd.type === "input") {
                 const ops = (cmd.payload.operations as Array<Record<string, unknown>>) ?? [];
+                const sendTouch = (phase: number, id: number, x: number, y: number, pressure = 0) => {
+                  if (pocketLuaRunner.isRunning) {
+                    pocketLuaRunner.injectTouch(phase, x, y);
+                  } else {
+                    router.injectTouch(phase, id, x, y, pressure);
+                  }
+                };
                 for (const op of ops) {
                   const kind = String(op.type ?? "").toLowerCase();
                   if (kind === "wait") {
@@ -4704,9 +4728,9 @@ async function init(): Promise<void> {
                     const y = Number(op.y ?? 0);
                     const id = Number(op.id ?? 0);
                     const holdMs = Math.max(40, Number(op.holdMs ?? 85));
-                    router.injectTouch(1, id, x, y, Number(op.pressurePerMille ?? 0));
+                    sendTouch(1, id, x, y, Number(op.pressurePerMille ?? 0));
                     await sleepMs(holdMs);
-                    router.injectTouch(3, id, x, y, 0);
+                    sendTouch(3, id, x, y, 0);
                     await sleepMs(40);
                   } else if (kind === "swipe") {
                     const x1 = Number(op.x1 ?? op.fromX ?? 0);
@@ -4716,31 +4740,46 @@ async function init(): Promise<void> {
                     const id = Number(op.id ?? 0);
                     const steps = Math.max(2, Math.min(30, Number(op.steps ?? 8)));
                     const stepMs = Math.max(12, Math.round(Number(op.durationMs ?? 240) / steps));
-                    router.injectTouch(1, id, x1, y1, 0);
+                    sendTouch(1, id, x1, y1, 0);
                     await sleepMs(stepMs);
                     for (let s = 1; s <= steps; s++) {
                       const ratio = s / steps;
-                      router.injectTouch(2, id, Math.round(x1 + (x2 - x1) * ratio), Math.round(y1 + (y2 - y1) * ratio), 0);
+                      sendTouch(2, id, Math.round(x1 + (x2 - x1) * ratio), Math.round(y1 + (y2 - y1) * ratio), 0);
                       await sleepMs(stepMs);
                     }
-                    router.injectTouch(3, id, x2, y2, 0);
+                    sendTouch(3, id, x2, y2, 0);
                     await sleepMs(40);
                   } else if (kind === "touch") {
                     const p = op.phase === "down" ? 1 : op.phase === "move" ? 2 : op.phase === "up" ? 3 : 4;
-                    router.injectTouch(p, Number(op.id ?? 0), Number(op.x ?? 0), Number(op.y ?? 0), Number(op.pressurePerMille ?? 0));
+                    sendTouch(p, Number(op.id ?? 0), Number(op.x ?? 0), Number(op.y ?? 0), Number(op.pressurePerMille ?? 0));
                     if (op.delayMs) await sleepMs(Number(op.delayMs));
                   } else if (kind === "key") {
-                    const code = keyCodeFromName(String(op.code ?? "confirm"));
-                    const phaseStr = String(op.phase ?? "press").toLowerCase();
-                    if (phaseStr === "press") {
-                      router.injectKey(code, 1, 0);
-                      await sleepMs(Math.max(40, Number(op.holdMs ?? 85)));
-                      router.injectKey(code, 3, 0);
+                    const rawCode = String(op.code ?? "confirm").toLowerCase();
+                    if (pocketLuaRunner.isRunning) {
+                      const arrowMap: Record<string, string> = {
+                        up: "ArrowUp",
+                        down: "ArrowDown",
+                        left: "ArrowLeft",
+                        right: "ArrowRight",
+                        confirm: "Enter",
+                        enter: "Enter",
+                      };
+                      const keyName = arrowMap[rawCode];
+                      if (keyName) pocketLuaRunner.injectArrowKey(keyName);
                       await sleepMs(40);
                     } else {
-                      const phase = phaseStr === "down" ? 1 : phaseStr === "repeat" ? 2 : phaseStr === "up" ? 3 : 4;
-                      router.injectKey(code, phase, Number(op.repeatCount ?? 0));
-                      if (op.delayMs) await sleepMs(Number(op.delayMs));
+                      const code = keyCodeFromName(rawCode);
+                      const phaseStr = String(op.phase ?? "press").toLowerCase();
+                      if (phaseStr === "press") {
+                        router.injectKey(code, 1, 0);
+                        await sleepMs(Math.max(40, Number(op.holdMs ?? 85)));
+                        router.injectKey(code, 3, 0);
+                        await sleepMs(40);
+                      } else {
+                        const phase = phaseStr === "down" ? 1 : phaseStr === "repeat" ? 2 : phaseStr === "up" ? 3 : 4;
+                        router.injectKey(code, phase, Number(op.repeatCount ?? 0));
+                        if (op.delayMs) await sleepMs(Number(op.delayMs));
+                      }
                     }
                   } else if (kind === "imu") {
                     const ax = Number(op.ax ?? 0);
