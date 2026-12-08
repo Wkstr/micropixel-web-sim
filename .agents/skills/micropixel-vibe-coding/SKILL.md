@@ -49,6 +49,7 @@ Always execute this loop autonomously—never ask the user to manually compile, 
    - Check multi-board layouts with `board` if targeting more than one screen shape.
    - Inspect `logs` to confirm zero panics or ABI errors.
 6. **Hand off cleanly (never auto-flash)**:
-   - Share the `.mpxsim` path, live simulator URL (`http://127.0.0.1:4178`), test summary, and unverified hardware items.
+   - **Always retain the built `.mpxsim` artifact**: ensure the final compiled package is persisted at `<project-dir>/build/<app-name>.mpxsim` (e.g., `workspace-apps/<app-name>/build/<app-name>.mpxsim` — copy it from `build/live/<slug>/<app-name>.mpxsim` if `vibe.py preview` wrote it there, or build directly to that path via `sim_bridge.build_project_to_mpxsim(..., output_path=...)`), and never delete or clean up build artifacts on completion so the user can directly drag-and-drop or flash the app later.
+   - Share the persisted `<project-dir>/build/<app-name>.mpxsim` path, live simulator URL (`http://127.0.0.1:4178`), test summary, and unverified hardware items.
    - If the session is running on a remote SSH host, remind the user to forward port `4178` locally (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4178:127.0.0.1:4178 user@host`) and open `http://127.0.0.1:4178/` in their local Chrome/Edge so both live preview and local USB Web Serial flashing work cleanly.
    - Ask if the user wants to flash to real hardware; remind them that for RISC-V boards (D1001 / Claw4 / Tab5 / P4C5 / Mosaico) they can click **Deploy / 部署到真机** right in the browser toolbar for zero-server in-browser `wamrc-riscv32.wasm` AOT compilation + Web Serial flashing.
