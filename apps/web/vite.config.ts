@@ -28,6 +28,20 @@ function micropixelArtifactsPlugin(): Plugin {
         if (url === "/artifacts/micropixel-sysui.wasm") {
           if (sendFile(res, path.join(artifactsDir, "micropixel-sysui.wasm"), "application/wasm")) return;
         }
+        if (url === "/artifacts/pocket-lua.wasm") {
+          if (sendFile(res, path.join(artifactsDir, "pocket-lua.wasm"), "application/wasm")) return;
+        }
+        if (url === "/artifacts/pocket-codecraft-sdk.json") {
+          if (sendFile(res, path.join(artifactsDir, "pocket-codecraft-sdk.json"), "application/json")) return;
+        }
+        if (url.startsWith("/artifacts/pocket-apps/")) {
+          const rel = url.slice("/artifacts/pocket-apps/".length);
+          const candidate = path.resolve(artifactsDir, "pocket-apps", rel);
+          if (candidate.startsWith(path.join(artifactsDir, "pocket-apps"))) {
+            const ct = rel.endsWith(".json") ? "application/json" : "application/octet-stream";
+            if (sendFile(res, candidate, ct)) return;
+          }
+        }
         if (url.startsWith("/artifacts/apps/")) {
           const rel = url.slice("/artifacts/apps/".length);
           const candidate = path.resolve(artifactsDir, "apps", rel);
@@ -85,6 +99,18 @@ function micropixelArtifactsPlugin(): Plugin {
       const sysuiSrc = path.join(artifactsDir, "micropixel-sysui.wasm");
       if (fs.existsSync(sysuiSrc)) {
         fs.copyFileSync(sysuiSrc, path.join(distArtifacts, "micropixel-sysui.wasm"));
+      }
+      const pocketLuaSrc = path.join(artifactsDir, "pocket-lua.wasm");
+      if (fs.existsSync(pocketLuaSrc)) {
+        fs.copyFileSync(pocketLuaSrc, path.join(distArtifacts, "pocket-lua.wasm"));
+      }
+      const pocketSdkSrc = path.join(artifactsDir, "pocket-codecraft-sdk.json");
+      if (fs.existsSync(pocketSdkSrc)) {
+        fs.copyFileSync(pocketSdkSrc, path.join(distArtifacts, "pocket-codecraft-sdk.json"));
+      }
+      const pocketAppsSrc = path.join(artifactsDir, "pocket-apps");
+      if (fs.existsSync(pocketAppsSrc)) {
+        fs.cpSync(pocketAppsSrc, path.join(distArtifacts, "pocket-apps"), { recursive: true });
       }
       const appsSrc = path.join(artifactsDir, "apps");
       if (fs.existsSync(appsSrc)) {

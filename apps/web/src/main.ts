@@ -10,6 +10,8 @@ import {
   TouchPhase,
   findPackageCoverAsset,
   getBoardProfile,
+  isCcappArchive,
+  isCclpPayload,
   isMpxBundle,
   isStaticTrueTypeFont,
   listBoardProfiles,
@@ -22,9 +24,11 @@ import {
   type HostSnapshot,
   type LoadedAppPackage,
   type LogEntry,
+  type PocketImuSample,
 } from "@micropixel/sim-core";
 import { CanvasPresenter } from "./shell/canvas-presenter.js";
 import { HostRouter } from "./shell/host-router.js";
+import { PocketLuaRunner } from "./shell/pocket-lua-runner.js";
 import {
   ORIENTATION_PRESETS,
   accelToEuler,
@@ -230,9 +234,9 @@ root.innerHTML = `
     </div>
     <span class="tb-divider" aria-hidden="true"></span>
     <div class="tb-group tb-io-group">
-      <label id="lbl-open-app" class="btn" title="Open .wasm, .mpxsim, or hardware .bundle.bin">
+      <label id="lbl-open-app" class="btn" title="Open .wasm, .mpxsim, Pocket Lua .ccapp/.lua, or hardware .bundle.bin">
         <span id="lbl-open-app-text">Open App</span>
-        <input id="file-app" type="file" accept=".wasm,.mpxsim,.zip,.bin,.mpk" hidden />
+        <input id="file-app" type="file" accept=".wasm,.mpxsim,.ccapp,.lua,.zip,.bin,.mpk" hidden />
       </label>
       <button id="btn-deploy" class="btn-primary-action" title="Compile AOT bundle and deploy simulated app directly to USB MicroPixel hardware">Deploy</button>
       <label id="lbl-cjk-font" class="btn" title="Override system language font with a local .bundle.bin or .ttf file">
@@ -1102,6 +1106,98 @@ for (const evName of ["pointerdown", "pointermove", "pointerup", "pointercancel"
   launcherEl.addEventListener(evName, (ev) => ev.stopPropagation());
 }
 const presenter = new CanvasPresenter(mainCanvas, overlayCanvas, dimLayer);
+
+const latestPocketImu: PocketImuSample = {
+  axG: 0,
+  ayG: 0,
+  azG: 1,
+  gxDps: 0,
+  gyDps: 0,
+  gzDps: 0,
+};
+let lastPocketLuaSource: { bytes: Uint8Array; fileName: string; catalogId: string | null } | null = null;
+
+const pocketLuaRunner = new PocketLuaRunner({
+  onFrame: (rgba, width, height) => {
+    const copy = new Uint8ClampedArray(rgba.byteLength);
+    copy.set(rgba);
+    presenter.putFullImageData(new ImageData(copy, width, height));
+  },
+  onLog: (level, message) => {
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: Math.floor(performance.now() * 1000),
+      level: level + 1,
+      source: "app",
+      appId: pocketLuaRunner.currentApp?.appId ?? "pocket.lua",
+      message,
+    });
+    scheduleDevtoolsRender();
+  },
+  onError: (stage, message) => {
+    logs.push({
+      sequence: logs.length + 1,
+      timestampUs: Math.floor(performance.now() * 1000),
+      level: 4,
+      source: "app",
+      appId: pocketLuaRunner.currentApp?.appId ?? "pocket.lua",
+      message: `[Pocket Lua ${stage}] ${message}`,
+    });
+    statusBadge.textContent = "lua err";
+    statusBadge.className = "badge err";
+    scheduleDevtoolsRender();
+  },
+  onStatus: (running, label) => {
+    statusBadge.textContent = label;
+    statusBadge.className = running ? "badge ok" : "badge err";
+    fpsPill.textContent = running ? "LUA 0-compile" : "0 FPS";
+  },
+  getImu: () => ({ ...latestPocketImu }),
+  getBattery: () => ({ percent: batteryPercent, charging: batteryCharging, mv: 3700 + Math.round(batteryPercent * 5) }),
+});
+
+async function launchPocketLuaBytes(
+  bytes: Uint8Array,
+  fileName: string,
+  catalogId: string | null = null,
+): Promise<void> {
+  if (!screenOn) wakeScreen();
+  noteUserActivity();
+  router.terminate();
+  router.setPresenterPaused(true);
+  currentPkg = null;
+  currentCatalogId = catalogId;
+  runningCatalogIndex = -1;
+  savedSuspendedGuestFrame = null;
+  savedGuestFrameForStatus = null;
+  suspended = false;
+  setLauncherVisible(false);
+  if (sysui.isActive()) {
+    sysui.enterForeground();
+  }
+  const disp = currentBoard.display ?? { width: 480, height: 480 };
+  const { app, ccappBytes } = await pocketLuaRunner.launchBytes(
+    bytes,
+    fileName,
+    currentBoard.id,
+    disp.width,
+    disp.height,
+  );
+  lastPocketLuaSource = { bytes: ccappBytes, fileName, catalogId };
+  currentAdhocAppBytes = {
+    appId: app.appId,
+    title: app.title,
+    version: app.version,
+    bytes: ccappBytes,
+  };
+  deploySelectedAppId = "__adhoc__";
+  if (catalogId) {
+    appSelect.value = catalogId;
+  } else {
+    appSelect.value = "";
+  }
+  syncUrlParams();
+}
 
 function collectSystemSettings(): PersistedSystemSettings {
   return {
@@ -2199,6 +2295,10 @@ function bindScreenPointerEvents(viewport: HTMLElement): void {
   const dispatchPointer = (phase: number, id: number, x: number, y: number, pressure: number) => {
     if (!screenOn || rebooting) return;
     noteUserActivity();
+    if (pocketLuaRunner.isRunning) {
+      pocketLuaRunner.injectTouch(phase, x, y);
+      return;
+    }
     if (sysui.isActive()) {
       const forwarded = sysui.routeTouch(phase, id, x, y);
       for (const ev of forwarded) {
@@ -2737,6 +2837,12 @@ function renderPeripheralsPanel(): void {
 
     const emitSensors = (gyro: [number, number, number], decayGyro = false) => {
       const accel = computeOutputAccel();
+      latestPocketImu.axG = accel[0] / 9.80665;
+      latestPocketImu.ayG = accel[1] / 9.80665;
+      latestPocketImu.azG = accel[2] / 9.80665;
+      latestPocketImu.gxDps = (gyro[0] * 180) / Math.PI;
+      latestPocketImu.gyDps = (gyro[1] * 180) / Math.PI;
+      latestPocketImu.gzDps = (gyro[2] * 180) / Math.PI;
       renderDeviceTransform();
       renderReadout(accel, gyro);
       router.sendCmd({ type: "sensor", kind: SensorKind.MICROPIXEL_SENSOR_ACCELERATION, values: [accel[0], accel[1], accel[2], 0] });
@@ -3635,6 +3741,8 @@ async function launchLoadedPackage(
   catalogId: string | null = null,
   catalogIndex = -1,
 ): Promise<void> {
+  pocketLuaRunner.stop();
+  lastPocketLuaSource = null;
   if (!screenOn) {
     wakeScreen();
   }
@@ -3679,6 +3787,17 @@ async function loadAndRunUrl(
   const resp = await fetchWithTimeout(url, { cache: "no-store" }, 15_000);
   if (!resp.ok) throw new Error(`Failed to load ${url}: HTTP ${resp.status}`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
+  if (
+    url.toLowerCase().endsWith(".ccapp") ||
+    label.toLowerCase().endsWith(".ccapp") ||
+    url.toLowerCase().endsWith(".lua") ||
+    label.toLowerCase().endsWith(".lua") ||
+    isCcappArchive(bytes) ||
+    isCclpPayload(bytes)
+  ) {
+    await launchPocketLuaBytes(bytes, label, catalogId);
+    return;
+  }
   const pkg = loadAppBuffer(bytes, label);
   if (!catalogId) {
     currentAdhocAppBytes = { appId: pkg.appId, title: pkg.title, version: pkg.version, bytes };
@@ -3723,6 +3842,8 @@ async function launchCatalogItem(item: AppCatalogEntry, preloadedPkg?: LoadedApp
 }
 
 function returnHome(): void {
+  pocketLuaRunner.stop();
+  lastPocketLuaSource = null;
   router.terminate();
   router.setPresenterPaused(false);
   if (runningCatalogIndex >= 0) {
@@ -3753,12 +3874,17 @@ function returnHome(): void {
 }
 
 boardSelect.onchange = async () => {
+  const prevLua = lastPocketLuaSource;
+  pocketLuaRunner.stop();
   currentBoard = getBoardProfile(boardSelect.value);
   router.setBoard(currentBoard);
   await renderBoardShell();
   renderPeripheralsPanel();
   syncUrlParams();
-  if (currentPkg) {
+  if (prevLua) {
+    await syncBoardSysUi(false);
+    await launchPocketLuaBytes(prevLua.bytes, prevLua.fileName, prevLua.catalogId);
+  } else if (currentPkg) {
     await syncBoardSysUi(false);
     setLauncherVisible(false);
     router.setPresenterPaused(false);
@@ -3811,6 +3937,15 @@ fileApp.onchange = async () => {
         return;
       }
       await applyCustomLanguageFontFile(bytes, f.name);
+      return;
+    }
+    if (
+      f.name.toLowerCase().endsWith(".ccapp") ||
+      f.name.toLowerCase().endsWith(".lua") ||
+      isCcappArchive(bytes) ||
+      isCclpPayload(bytes)
+    ) {
+      await launchPocketLuaBytes(bytes, f.name);
       return;
     }
     await installAndLaunchAppFile(bytes, f.name);
@@ -4037,6 +4172,17 @@ window.addEventListener("keydown", (ev) => {
   }
   if (!screenOn || rebooting) return;
   noteUserActivity();
+  if (pocketLuaRunner.isRunning) {
+    if (pocketLuaRunner.injectArrowKey(ev.key)) {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      returnHome();
+      return;
+    }
+  }
   if (sysui.isActive() && sysui.isShowingUi() && (ev.key === "Escape" || ev.key === "Backspace")) {
     ev.preventDefault();
     sysui.back();
@@ -4074,6 +4220,15 @@ stage.ondrop = async (ev) => {
       return;
     }
     await applyCustomLanguageFontFile(bytes, file.name);
+    return;
+  }
+  if (
+    file.name.toLowerCase().endsWith(".ccapp") ||
+    file.name.toLowerCase().endsWith(".lua") ||
+    isCcappArchive(bytes) ||
+    isCclpPayload(bytes)
+  ) {
+    await launchPocketLuaBytes(bytes, file.name);
     return;
   }
   if (
@@ -4156,6 +4311,15 @@ async function init(): Promise<void> {
     }
   } catch {
     // Catalog optional during standalone dev
+  }
+  try {
+    const pocketCatResp = await fetch("./artifacts/pocket-apps/catalog.json");
+    if (pocketCatResp.ok) {
+      const pocketCat = (await pocketCatResp.json()) as { apps: BuiltinAppCatalogItem[] };
+      builtinCatalogItems = [...builtinCatalogItems, ...pocketCat.apps];
+    }
+  } catch {
+    // Pocket Lua catalog optional
   }
 
   refreshCatalogEverywhere(false);

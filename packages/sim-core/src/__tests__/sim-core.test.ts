@@ -32,10 +32,10 @@ describe("@micropixel/sim-core unit tests", () => {
     expect(fnv1a32("food.normal")).toBe(877131314);
   });
 
-  it("loads 11 board profiles with reterminal-d1001 as default", () => {
+  it("loads 12 board profiles with reterminal-d1001 as default", () => {
     expect(DEFAULT_BOARD_ID).toBe("reterminal-d1001");
     const boards = listBoardProfiles();
-    expect(boards.length).toBe(11);
+    expect(boards.length).toBe(12);
     const d1001 = getBoardProfile("reterminal-d1001");
     expect(d1001.display?.width).toBe(800);
     expect(d1001.display?.height).toBe(1280);

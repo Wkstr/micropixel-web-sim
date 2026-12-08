@@ -1,0 +1,28 @@
+{
+  "apps": [
+    {
+      "id": "pocket-lua:hello-lua",
+      "appId": "seeed.xiao_pocket.hello_lua",
+      "title": "[Lua] Pocket Counter",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/pocket-apps/hello-lua.ccapp",
+      "runtime": "pocket_lua"
+    },
+    {
+      "id": "pocket-lua:snake-touch",
+      "appId": "seeed.xiao_pocket.snake_touch",
+      "title": "[Lua] Pocket Snake",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/pocket-apps/snake-touch.ccapp",
+      "runtime": "pocket_lua"
+    },
+    {
+      "id": "pocket-lua:imu-indicator",
+      "appId": "seeed.xiao_pocket.imu_indicator",
+      "title": "[Lua] Pocket IMU",
+      "version": "0.1.0",
+      "packageUrl": "./artifacts/pocket-apps/imu-indicator.ccapp",
+      "runtime": "pocket_lua"
+    }
+  ]
+}

@@ -63,9 +63,51 @@ export interface BoardProfile {
 
 export const DEFAULT_BOARD_ID: string = rawProfiles.defaultBoardId;
 
-const BOARD_MAP = new Map<string, BoardProfile>(
-  (rawProfiles.boards as BoardProfile[]).map((b) => [b.id, b]),
-);
+const XIAO_POCKET_PROFILE: BoardProfile = {
+  id: "xiao-pocket",
+  mcu: "ESP32-S31",
+  name: "Seeed XIAO Pocket",
+  description: "ESP32-S31 480x480 AMOLED square pocket handheld (Lua 5.4 / CodeCraft)",
+  layoutProfile: "square_480",
+  fontProfile: "medium",
+  display: {
+    width: 480,
+    height: 480,
+    pixelFormat: "RGB565",
+    byteSwapped: false,
+    directScanout: true,
+    refreshHz: 60,
+    shape: "rounded",
+    cornerRadiusPx: 20,
+    safeInset: { top: 8, right: 8, bottom: 20, left: 8 },
+  },
+  input: {
+    maxTouchPoints: 5,
+    hasPressure: false,
+    keys: ["home", "user1", "user2"],
+    hasAxisEvents: false,
+    knob: null,
+    powerKey: { label: "Power", longPressMs: 1500 },
+  },
+  audio: { supported: true, sampleRateHz: 16000, codec: "TLV320AIC3104" },
+  storage: { appStoreBytes: 16 * 1024 * 1024, removableSd: true },
+  peripherals: {
+    imu: "6dof",
+    magnetometer: true,
+    haptics: true,
+    power: true,
+    battery: true,
+    gpioPins: [],
+    wifi: true,
+    cellular: false,
+  },
+  skin: null,
+};
+
+const BOARD_MAP = new Map<string, BoardProfile>([
+  ...(rawProfiles.boards as BoardProfile[]).map((b): [string, BoardProfile] => [b.id, b]),
+  [XIAO_POCKET_PROFILE.id, XIAO_POCKET_PROFILE],
+]);
 
 export function listBoardProfiles(): BoardProfile[] {
   return [...BOARD_MAP.values()];

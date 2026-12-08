@@ -11,9 +11,11 @@ const MAX_APP_ID_LEN = 64;
 const SECTION_KIND_AOT = 1;
 const SECTION_KIND_APP_METADATA = 3;
 const SECTION_KIND_FONT = 4;
+const SECTION_KIND_LUA_CCLP = 5;
 const FORMAT_AOT_RELOCATABLE = 1;
 const FORMAT_PACKAGE_METADATA_JSON = 7;
 const FORMAT_STATIC_TTF = 11;
+const FORMAT_LUA_CCLP = 12;
 
 export type MpxAotTarget = "riscv32-ilp32f" | "xtensa" | "unknown";
 
@@ -22,9 +24,11 @@ export interface ParsedAppBundleHeader {
   version: string;
   title: string;
   target: MpxAotTarget;
+  runtime?: "wasm" | "pocket_lua";
   bundleSize: number;
   sectionCount: number;
   aotSizeBytes: number;
+  luaCclpSizeBytes?: number;
   pinnedMemory: boolean;
   sharedMemory: boolean;
 }
@@ -240,6 +244,8 @@ export function parseAppBundleHeader(bytes: Uint8Array): ParsedAppBundleHeader {
 
   const appId = new TextDecoder().decode(bytes.subarray(24, 24 + appIdLength));
   let aotSizeBytes = 0;
+  let luaCclpSizeBytes = 0;
+  let runtime: "wasm" | "pocket_lua" = "wasm";
   let target: MpxAotTarget = "unknown";
   let pinnedMemory = false;
   let sharedMemory = false;
@@ -266,9 +272,14 @@ export function parseAppBundleHeader(bytes: Uint8Array): ParsedAppBundleHeader {
 
     if (kind === SECTION_KIND_AOT && format === FORMAT_AOT_RELOCATABLE) {
       aotSizeBytes = size;
+      runtime = "wasm";
       target = reserved0 === 1 ? "riscv32-ilp32f" : reserved0 === 2 ? "xtensa" : "unknown";
       sharedMemory = (flags & 0x02) !== 0;
       pinnedMemory = (flags & 0x08) !== 0;
+    } else if (kind === SECTION_KIND_LUA_CCLP && format === FORMAT_LUA_CCLP) {
+      luaCclpSizeBytes = size;
+      runtime = "pocket_lua";
+      target = "unknown"; // Architecture-independent Lua source package
     } else if (kind === SECTION_KIND_APP_METADATA && format === FORMAT_PACKAGE_METADATA_JSON) {
       const meta = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
       if (meta.package_type !== "app") {
@@ -287,8 +298,8 @@ export function parseAppBundleHeader(bytes: Uint8Array): ParsedAppBundleHeader {
     }
   }
 
-  if (aotSizeBytes === 0) {
-    throw new Error("MPXBNDL app bundle missing AOT section");
+  if (aotSizeBytes === 0 && luaCclpSizeBytes === 0) {
+    throw new Error("MPXBNDL app bundle missing AOT or LUA_CCLP section");
   }
 
   return {
@@ -296,9 +307,11 @@ export function parseAppBundleHeader(bytes: Uint8Array): ParsedAppBundleHeader {
     version: appVersion,
     title,
     target,
+    runtime,
     bundleSize,
     sectionCount,
     aotSizeBytes,
+    luaCclpSizeBytes,
     pinnedMemory,
     sharedMemory,
   };

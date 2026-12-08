@@ -4,9 +4,13 @@
 
 import {
   buildAppBundleBytes,
+  buildPocketLuaMpxBundle,
   extractSimPackageForAot,
+  isCcappArchive,
+  isCclpPayload,
   isMpxBundle,
   parseAppBundleHeader,
+  parseCcappArchive,
   type ParsedAppBundleHeader,
 } from "@micropixel/sim-core";
 import {
@@ -223,6 +227,35 @@ export async function compileToHardwareBundle(opts: {
       sha256,
       bundleBytes: opts.rawBytes,
       parsed,
+    };
+  }
+
+  // Zero-compile fast path: XIAO Pocket Lua (.ccapp or raw CCLP) -> MPXBNDL(KIND_LUA_CCLP)
+  if (isCcappArchive(opts.rawBytes) || isCclpPayload(opts.rawBytes)) {
+    const t0 = performance.now();
+    const parsedApp = isCcappArchive(opts.rawBytes)
+      ? parseCcappArchive(opts.rawBytes, `${opts.appId}.ccapp`)
+      : null;
+    const built = buildPocketLuaMpxBundle({
+      cclpBytes: parsedApp ? parsedApp.cclpBytes : opts.rawBytes,
+      appId: parsedApp?.appId || opts.appId,
+      title: parsedApp?.title || opts.title,
+      version: parsedApp?.version || opts.version,
+      surface: parsedApp?.surface ?? "square",
+    });
+    const parsed = parseAppBundleHeader(built.bundleBytes);
+    const sha256 = await sha256Hex(built.bundleBytes);
+    return {
+      appId: built.appId,
+      title: built.title,
+      version: built.version,
+      target: opts.target,
+      sha256,
+      bundleBytes: built.bundleBytes,
+      parsed,
+      compiledInBrowser: true,
+      fromWamrcCache: true,
+      compileMs: Math.max(1, Math.round(performance.now() - t0)),
     };
   }
 

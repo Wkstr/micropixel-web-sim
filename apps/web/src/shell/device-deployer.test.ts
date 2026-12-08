@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { fnv1a32Bytes, parseAppBundleHeader } from "@micropixel/sim-core";
-import { inferAotTargetFromChip, resolvePackagerEndpoint } from "./device-deployer.js";
+import { compileToHardwareBundle, inferAotTargetFromChip, resolvePackagerEndpoint } from "./device-deployer.js";
 import { resolveWamrcAssetUrls } from "./wamrc-browser-compiler.js";
 
 function buildSyntheticAppBundle(opts: {
@@ -163,5 +165,22 @@ describe("Device Deployer & MPXBNDL App Bundle Header", () => {
     const bad = bundle.slice();
     bad[260] ^= 0xff;
     expect(() => parseAppBundleHeader(bad)).toThrow(/hash mismatch/);
+  });
+
+  it("packages XIAO Pocket .ccapp directly into MPXBNDL(LUA_CCLP) without wamrc compilation", async () => {
+    const ccappPath = path.resolve(import.meta.dirname, "../../../../artifacts/pocket-apps/hello-lua.ccapp");
+    const rawBytes = new Uint8Array(fs.readFileSync(ccappPath));
+    const result = await compileToHardwareBundle({
+      rawBytes,
+      appId: "seeed.xiao_pocket.hello_lua",
+      title: "Pocket Counter",
+      version: "0.1.0",
+      target: "riscv32-ilp32f",
+      endpoint: { mode: "unconfigured", baseUrl: "" },
+    });
+    expect(result.parsed.runtime).toBe("pocket_lua");
+    expect(result.parsed.luaCclpSizeBytes).toBeGreaterThan(1000);
+    expect(result.bundleBytes.byteLength % 65536).toBe(0);
+    expect(result.sha256).toHaveLength(64);
   });
 });
