@@ -18,28 +18,25 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../../..");
 const WASM_PATH = path.join(REPO_ROOT, "artifacts/pocket-lua.wasm");
 const SDK_JSON_PATH = path.join(REPO_ROOT, "artifacts/pocket-codecraft-sdk.json");
-const POCKET_EXAMPLES_DIR = path.resolve(REPO_ROOT, "../Seeed-XIAO-Pocket-Firmware/tools/codecraft/examples");
+const POCKET_APPS_DIR = path.join(REPO_ROOT, "artifacts/pocket-apps");
 
 function loadExampleAsCcapp(name: string): Uint8Array {
-  const dir = path.join(POCKET_EXAMPLES_DIR, name);
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "app.json"), "utf-8"));
+  const prebuiltBytes = new Uint8Array(fs.readFileSync(path.join(POCKET_APPS_DIR, `${name}.ccapp`)));
+  const parsed = parseCcappArchive(prebuiltBytes, `${name}.ccapp`);
   const baseSdk = JSON.parse(fs.readFileSync(SDK_JSON_PATH, "utf-8")) as Record<string, string>;
-  const luaDir = path.join(dir, "lua");
+  const dec = new TextDecoder();
   const appLuaFiles: Record<string, string> = {};
-  for (const file of fs.readdirSync(luaDir)) {
-    if (file.endsWith(".lua")) {
-      appLuaFiles[`lua/${file}`] = fs.readFileSync(path.join(luaDir, file), "utf-8");
+  for (const [entryPath, entry] of parsed.entries) {
+    if (entryPath.startsWith("lua/") && entryPath !== "lua/__cc_agent.lua") {
+      appLuaFiles[entryPath] = dec.decode(entry.bytes);
     }
   }
-  const assetsDir = path.join(dir, "assets");
   const assets: Record<string, Uint8Array> = {};
-  if (fs.existsSync(assetsDir)) {
-    for (const file of fs.readdirSync(assetsDir)) {
-      assets[file] = new Uint8Array(fs.readFileSync(path.join(assetsDir, file)));
-    }
+  for (const [assetName, bytes] of parsed.assets) {
+    assets[assetName] = bytes;
   }
   return packPocketLuaToCcapp({
-    manifest,
+    manifest: parsed.manifest,
     appLuaFiles,
     baseSdkModules: baseSdk,
     assets: Object.keys(assets).length > 0 ? assets : undefined,

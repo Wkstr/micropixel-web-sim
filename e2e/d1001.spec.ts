@@ -112,11 +112,13 @@ test.describe("Seeed reTerminal D1001 Web Simulator E2E", () => {
     const nonBlackEn = Number(hallHashEn.split(":")[1]);
     expect(nonBlackEn).toBeGreaterThan(20_000);
 
-    // 2. Built-in catalog excludes font-benchmark and polygon-benchmark (9 apps)
+    // 2. Built-in catalog excludes font-benchmark and polygon-benchmark (9 WASM apps + 3 Pocket Lua apps)
     const appValues = await page.locator("#app-select option").evaluateAll((opts) =>
       opts.map((o) => (o as HTMLOptionElement).value).filter(Boolean),
     );
-    expect(appValues).toHaveLength(9);
+    expect(appValues).toHaveLength(12);
+    expect(appValues.filter((v) => !v.startsWith("pocket-lua:"))).toHaveLength(9);
+    expect(appValues.filter((v) => v.startsWith("pocket-lua:"))).toHaveLength(3);
     expect(appValues).not.toContain("font-benchmark");
     expect(appValues).not.toContain("polygon-benchmark");
 
