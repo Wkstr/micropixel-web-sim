@@ -88,6 +88,38 @@ export interface CameraJpegResult {
   jpeg?: Uint8Array;
 }
 
+export interface CameraPhotoMeta {
+  photoId: number;
+  jpegWidth: number;
+  jpegHeight: number;
+  jpegBytes: number;
+  thumbWidth: number;
+  thumbHeight: number;
+  thumbBytes: number;
+  filterId: number;
+  flags: number;
+  createdUnixS: bigint;
+}
+
+export interface CameraPhotoSaveInput {
+  jpegWidth: number;
+  jpegHeight: number;
+  thumbWidth: number;
+  thumbHeight: number;
+  filterId: number;
+  flags: number;
+  thumb: Uint8Array;
+  jpeg: Uint8Array;
+}
+
+export interface CameraPhotoReadResult {
+  status: number;
+  width?: number;
+  height?: number;
+  part?: number;
+  data?: Uint8Array;
+}
+
 export interface HapticsStateSnapshot {
   deviceId: number;
   active: boolean;
@@ -157,6 +189,10 @@ export interface PeripheralBackend {
     nowUs: bigint,
   ): CameraJpegResult;
   closeCamera(): number;
+  listCameraPhotos(): { status: number; onRemovableSd: boolean; capacity: number; photos: CameraPhotoMeta[] };
+  saveCameraPhoto(input: CameraPhotoSaveInput): { status: number; photoId?: number; onRemovableSd?: boolean };
+  readCameraPhoto(photoId: number, part: number): CameraPhotoReadResult;
+  deleteCameraPhoto(photoId: number): number;
 
   /** Called on clock ticks to complete timed haptics or periodic sensor sampling. */
   tick(nowUs: bigint): void;
@@ -210,6 +246,9 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
   private cameraFrameIndex = 0;
   private cameraPreviewBuffer: Uint8Array | null = null;
   private externalCameraFrame: ExternalCameraFrame | null = null;
+  private cameraRemovableSd = false;
+  private cameraNextPhotoId = 1;
+  private readonly cameraPhotos: Array<{ meta: CameraPhotoMeta; thumb: Uint8Array; jpeg: Uint8Array }> = [];
   private generation = 1;
   private nextDeviceId = 1;
   private nextHandle = 1;
@@ -370,6 +409,7 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
       );
     }
     if (board.storage.removableSd) {
+      this.cameraRemovableSd = true;
       this.addDevice(
         DeviceKind.MICROPIXEL_DEVICE_KIND_STORAGE,
         BigInt(
@@ -728,6 +768,71 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
     this.cameraPreviewWidth = 0;
     this.cameraPreviewHeight = 0;
     this.cameraPreviewBuffer = null;
+    return Status.MICROPIXEL_STATUS_OK;
+  }
+
+  listCameraPhotos(): { status: number; onRemovableSd: boolean; capacity: number; photos: CameraPhotoMeta[] } {
+    return {
+      status: Status.MICROPIXEL_STATUS_OK,
+      onRemovableSd: this.cameraRemovableSd,
+      capacity: ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_LIST_MAX,
+      photos: this.cameraPhotos.map((p) => ({ ...p.meta })),
+    };
+  }
+
+  saveCameraPhoto(input: CameraPhotoSaveInput): { status: number; photoId?: number; onRemovableSd?: boolean } {
+    if (input.thumb.byteLength === 0 && input.jpeg.byteLength === 0) {
+      return { status: Status.MICROPIXEL_STATUS_INVALID_ARGUMENT };
+    }
+    const photoId = this.cameraNextPhotoId++;
+    const flags =
+      input.flags | (this.cameraRemovableSd ? ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_FLAG_ON_SD : 0);
+    const meta: CameraPhotoMeta = {
+      photoId,
+      jpegWidth: input.jpegWidth,
+      jpegHeight: input.jpegHeight,
+      jpegBytes: input.jpeg.byteLength,
+      thumbWidth: input.thumbWidth,
+      thumbHeight: input.thumbHeight,
+      thumbBytes: input.thumb.byteLength,
+      filterId: input.filterId,
+      flags,
+      createdUnixS: BigInt(Math.floor(Date.now() / 1000)),
+    };
+    this.cameraPhotos.unshift({
+      meta,
+      thumb: input.thumb.slice(),
+      jpeg: input.jpeg.slice(),
+    });
+    if (this.cameraPhotos.length > ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_LIST_MAX) {
+      this.cameraPhotos.length = ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_LIST_MAX;
+    }
+    return { status: Status.MICROPIXEL_STATUS_OK, photoId, onRemovableSd: this.cameraRemovableSd };
+  }
+
+  readCameraPhoto(photoId: number, part: number): CameraPhotoReadResult {
+    if (
+      part !== ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_PART_THUMB &&
+      part !== ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_PART_JPEG
+    ) {
+      return { status: Status.MICROPIXEL_STATUS_INVALID_ARGUMENT };
+    }
+    const found = this.cameraPhotos.find((p) => p.meta.photoId === photoId);
+    if (!found) return { status: Status.MICROPIXEL_STATUS_NOT_FOUND };
+    const isThumb = part === ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_PART_THUMB;
+    return {
+      status: Status.MICROPIXEL_STATUS_OK,
+      width: isThumb ? found.meta.thumbWidth : found.meta.jpegWidth,
+      height: isThumb ? found.meta.thumbHeight : found.meta.jpegHeight,
+      part,
+      data: isThumb ? found.thumb : found.jpeg,
+    };
+  }
+
+  deleteCameraPhoto(photoId: number): number {
+    const idx = this.cameraPhotos.findIndex((p) => p.meta.photoId === photoId);
+    if (idx < 0) return Status.MICROPIXEL_STATUS_NOT_FOUND;
+    this.cameraPhotos.splice(idx, 1);
     return Status.MICROPIXEL_STATUS_OK;
   }
 

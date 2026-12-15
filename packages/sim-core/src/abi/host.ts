@@ -891,7 +891,7 @@ export class MicroPixelHost {
         major = ABI_CONSTANTS.MICROPIXEL_CAMERA_INTERFACE_MAJOR;
         minor = ABI_CONSTANTS.MICROPIXEL_CAMERA_INTERFACE_MINOR;
         flags = ServiceFlag.MICROPIXEL_SERVICE_FLAG_CALL;
-        maxReq = ABI_STRUCT_SIZES.micropixel_camera_capture_jpeg_request_t;
+        maxReq = ABI_CONSTANTS.MICROPIXEL_CAMERA_MAX_REQUEST_BYTES;
         maxResp = ABI_CONSTANTS.MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES;
         break;
       default:
@@ -2227,6 +2227,121 @@ export class MicroPixelHost {
         if (req.byteLength !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
         b.closeCamera();
         return reply(new Uint8Array(0));
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_PHOTO_LIST: {
+        if (req.byteLength !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const res = b.listCameraPhotos();
+        if (res.status !== Status.MICROPIXEL_STATUS_OK) return res.status;
+        const hdrBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_list_response_t;
+        const metaBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_meta_t;
+        const maxFit = Math.max(0, Math.floor((respCap - hdrBytes) / metaBytes));
+        const count = Math.min(res.photos.length, maxFit);
+        const out = new Uint8Array(hdrBytes + count * metaBytes);
+        const dv = new DataView(out.buffer);
+        dv.setUint16(0, hdrBytes, true);
+        dv.setUint16(2, count, true);
+        dv.setUint16(4, res.capacity, true);
+        dv.setUint8(6, res.onRemovableSd ? 1 : 0);
+        dv.setUint8(7, 0);
+        for (let i = 0; i < count; i++) {
+          const p = res.photos[i];
+          const off = hdrBytes + i * metaBytes;
+          dv.setUint32(off + 0, p.photoId, true);
+          dv.setUint16(off + 4, p.jpegWidth, true);
+          dv.setUint16(off + 6, p.jpegHeight, true);
+          dv.setUint32(off + 8, p.jpegBytes, true);
+          dv.setUint16(off + 12, p.thumbWidth, true);
+          dv.setUint16(off + 14, p.thumbHeight, true);
+          dv.setUint32(off + 16, p.thumbBytes, true);
+          dv.setUint8(off + 20, p.filterId);
+          dv.setUint8(off + 21, p.flags);
+          dv.setUint16(off + 22, 0, true);
+          dv.setBigUint64(off + 24, p.createdUnixS, true);
+        }
+        return reply(out);
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_PHOTO_SAVE: {
+        const hdrBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_save_request_t;
+        if (req.byteLength < hdrBytes) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const dv = new DataView(req.buffer, req.byteOffset, hdrBytes);
+        const size = dv.getUint16(0, true);
+        const jpegWidth = dv.getUint16(2, true);
+        const jpegHeight = dv.getUint16(4, true);
+        const thumbWidth = dv.getUint16(6, true);
+        const thumbHeight = dv.getUint16(8, true);
+        const filterId = dv.getUint8(10);
+        const flags = dv.getUint8(11);
+        const thumbBytes = dv.getUint32(12, true);
+        const jpegBytes = dv.getUint32(16, true);
+        const reserved0 = dv.getUint32(20, true);
+        if (size !== hdrBytes || reserved0 !== 0 || hdrBytes + thumbBytes + jpegBytes !== req.byteLength) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const thumb = req.subarray(hdrBytes, hdrBytes + thumbBytes);
+        const jpeg = req.subarray(hdrBytes + thumbBytes, hdrBytes + thumbBytes + jpegBytes);
+        const res = b.saveCameraPhoto({
+          jpegWidth,
+          jpegHeight,
+          thumbWidth,
+          thumbHeight,
+          filterId,
+          flags,
+          thumb,
+          jpeg,
+        });
+        if (res.status !== Status.MICROPIXEL_STATUS_OK) return res.status;
+        const out = new Uint8Array(ABI_STRUCT_SIZES.micropixel_camera_photo_save_response_t);
+        const odv = new DataView(out.buffer);
+        odv.setUint16(0, out.byteLength, true);
+        odv.setUint8(2, res.onRemovableSd ? 1 : 0);
+        odv.setUint8(3, 0);
+        odv.setUint32(4, res.photoId!, true);
+        return reply(out);
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_PHOTO_READ: {
+        const reqBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_read_request_t;
+        if (req.byteLength !== reqBytes) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const dv = new DataView(req.buffer, req.byteOffset, reqBytes);
+        const size = dv.getUint16(0, true);
+        const part = dv.getUint8(2);
+        const reserved0 = dv.getUint8(3);
+        const photoId = dv.getUint32(4, true);
+        if (size !== reqBytes || reserved0 !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const res = b.readCameraPhoto(photoId, part);
+        if (res.status !== Status.MICROPIXEL_STATUS_OK || !res.data) return res.status;
+        const hdrBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_read_response_t;
+        const totalBytes = hdrBytes + res.data.byteLength;
+        if (respCap < totalBytes) {
+          if (respSizeOutPtr !== 0) this.writeGuestU32(respSizeOutPtr, 0);
+          return Status.MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+        }
+        const hdr = new Uint8Array(hdrBytes);
+        const hdv = new DataView(hdr.buffer);
+        hdv.setUint16(0, hdrBytes, true);
+        hdv.setUint16(2, res.width!, true);
+        hdv.setUint16(4, res.height!, true);
+        hdv.setUint8(6, res.part!);
+        hdv.setUint8(7, 0);
+        hdv.setUint32(8, res.data.byteLength, true);
+        const stH = this.writeGuestBytes(respPtr, hdr, respCap);
+        if (stH !== Status.MICROPIXEL_STATUS_OK) return stH;
+        const stD = this.writeGuestBytes(respPtr + hdrBytes, res.data, respCap - hdrBytes);
+        if (stD !== Status.MICROPIXEL_STATUS_OK) return stD;
+        if (respSizeOutPtr !== 0 && !this.writeGuestU32(respSizeOutPtr, totalBytes)) {
+          return Status.MICROPIXEL_STATUS_INVALID_MEMORY;
+        }
+        return Status.MICROPIXEL_STATUS_OK;
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_PHOTO_DELETE: {
+        const reqBytes = ABI_STRUCT_SIZES.micropixel_camera_photo_delete_request_t;
+        if (req.byteLength !== reqBytes) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const dv = new DataView(req.buffer, req.byteOffset, reqBytes);
+        const size = dv.getUint16(0, true);
+        const reserved0 = dv.getUint16(2, true);
+        const photoId = dv.getUint32(4, true);
+        if (size !== reqBytes || reserved0 !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const st = b.deleteCameraPhoto(photoId);
+        return st === Status.MICROPIXEL_STATUS_OK ? reply(new Uint8Array(0)) : st;
       }
       default:
         return Status.MICROPIXEL_STATUS_UNSUPPORTED;

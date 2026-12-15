@@ -109,4 +109,47 @@ describe("D1001 hardware profile & camera service", () => {
     expect(jpg[jpg.byteLength - 2]).toBe(0xff);
     expect(jpg[jpg.byteLength - 1]).toBe(0xd9);
   });
+
+  it("supports persistent camera album save, list, read, and delete", () => {
+    const d1001 = getBoardProfile("reterminal-d1001");
+    const backend = new VirtualPeripheralBackend(d1001);
+
+    const empty = backend.listCameraPhotos();
+    expect(empty.status).toBe(Status.MICROPIXEL_STATUS_OK);
+    expect(empty.onRemovableSd).toBe(true);
+    expect(empty.photos.length).toBe(0);
+
+    const thumb = new Uint8Array([1, 2, 3, 4]);
+    const jpeg = new Uint8Array([0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9]);
+    const saved = backend.saveCameraPhoto({
+      jpegWidth: 640,
+      jpegHeight: 480,
+      thumbWidth: 2,
+      thumbHeight: 1,
+      filterId: 2,
+      flags: ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_FLAG_JPEG_VERIFIED,
+      thumb,
+      jpeg,
+    });
+    expect(saved.status).toBe(Status.MICROPIXEL_STATUS_OK);
+    expect(saved.onRemovableSd).toBe(true);
+    expect(saved.photoId).toBe(1);
+
+    const listed = backend.listCameraPhotos();
+    expect(listed.photos.length).toBe(1);
+    expect(listed.photos[0].photoId).toBe(1);
+    expect(listed.photos[0].filterId).toBe(2);
+
+    const readThumb = backend.readCameraPhoto(1, ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_PART_THUMB);
+    expect(readThumb.status).toBe(Status.MICROPIXEL_STATUS_OK);
+    expect(Array.from(readThumb.data!)).toEqual([1, 2, 3, 4]);
+
+    const readJpeg = backend.readCameraPhoto(1, ABI_CONSTANTS.MICROPIXEL_CAMERA_PHOTO_PART_JPEG);
+    expect(readJpeg.status).toBe(Status.MICROPIXEL_STATUS_OK);
+    expect(Array.from(readJpeg.data!)).toEqual([0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9]);
+
+    expect(backend.deleteCameraPhoto(1)).toBe(Status.MICROPIXEL_STATUS_OK);
+    expect(backend.listCameraPhotos().photos.length).toBe(0);
+    expect(backend.deleteCameraPhoto(1)).toBe(Status.MICROPIXEL_STATUS_NOT_FOUND);
+  });
 });
