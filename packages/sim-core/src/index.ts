@@ -10,6 +10,7 @@ export * from "./sysui-bridge.js";
 export * from "./wasm/validate.js";
 export * from "./services/storage.js";
 export * from "./services/peripheral-backend.js";
+export * from "./services/camera-synth.js";
 export * from "./services/audio.js";
 export * from "./control/log-ring.js";
 export * from "./control/diagnostics.js";

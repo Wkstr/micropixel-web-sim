@@ -13,6 +13,12 @@ import type {
 export const SAB_RING_OFFSET = 32; // After 8 int32 header slots
 export const SAB_TOTAL_BYTES = 128 * 1024; // 128 KiB control & event ring
 
+// SharedArrayBuffer camera frame slot: [seq, width, height, active] + up to 320x240 RGBA
+export const CAMERA_SAB_MAX_WIDTH = 320;
+export const CAMERA_SAB_MAX_HEIGHT = 240;
+export const CAMERA_SAB_HEADER_BYTES = 16;
+export const CAMERA_SAB_TOTAL_BYTES = CAMERA_SAB_HEADER_BYTES + CAMERA_SAB_MAX_WIDTH * CAMERA_SAB_MAX_HEIGHT * 4;
+
 // Header int32 indices inside SAB:
 // 0..4 defined in @micropixel/sim-core wait-channel.ts
 export const SAB_RING_WRITE_IDX = 5;
@@ -49,6 +55,7 @@ export interface WorkerLaunchMessage {
   type: "launch";
   mode: "sab" | "jspi";
   sab?: SharedArrayBuffer;
+  cameraSab?: SharedArrayBuffer;
   board: BoardProfile;
   coreWasmBytes: Uint8Array;
   appId: string;
@@ -66,7 +73,10 @@ export interface WorkerLaunchMessage {
   traceEnabled: boolean;
 }
 
-export type MainToWorkerMessage = WorkerLaunchMessage | { type: "cmd"; cmd: WorkerControlCmd };
+export type MainToWorkerMessage =
+  | WorkerLaunchMessage
+  | { type: "cmd"; cmd: WorkerControlCmd }
+  | { type: "camera-frame"; width: number; height: number; rgba: ArrayBuffer | null };
 
 export type WorkerToMainMessage =
   | { type: "ready"; mode: "sab" | "jspi" }

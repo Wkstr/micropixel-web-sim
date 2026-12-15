@@ -53,6 +53,9 @@ export const ABI_CONSTANTS = {
   MICROPIXEL_HAPTICS_INTERFACE_MINOR: 0,
   MICROPIXEL_POWER_INTERFACE_MAJOR: 1,
   MICROPIXEL_POWER_INTERFACE_MINOR: 0,
+  MICROPIXEL_CAMERA_INTERFACE_MAJOR: 1,
+  MICROPIXEL_CAMERA_INTERFACE_MINOR: 0,
+  MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES: 1310720,
   MICROPIXEL_DEVICES_LIST_PAGE_SIZE: 16,
   MICROPIXEL_DEVICE_NAME_MAX_BYTES: 39,
   MICROPIXEL_RASTER_WARP_ENTRY_SKIP: 0x80000000,
@@ -102,6 +105,7 @@ export const ServiceId = {
   MICROPIXEL_SERVICE_GPIO: 21,
   MICROPIXEL_SERVICE_HAPTICS: 22,
   MICROPIXEL_SERVICE_POWER: 23,
+  MICROPIXEL_SERVICE_CAMERA: 24,
 } as const;
 export type ServiceIdValue = (typeof ServiceId)[keyof typeof ServiceId];
 
@@ -320,6 +324,15 @@ export const PowerInfoEventId = {
   MICROPIXEL_POWER_EVENT_CHANGED: 1,
 } as const;
 export type PowerInfoEventIdValue = (typeof PowerInfoEventId)[keyof typeof PowerInfoEventId];
+
+export const CameraMethod = {
+  MICROPIXEL_CAMERA_METHOD_GET_INFO: 1,
+  MICROPIXEL_CAMERA_METHOD_OPEN: 2,
+  MICROPIXEL_CAMERA_METHOD_CAPTURE_FRAME: 3,
+  MICROPIXEL_CAMERA_METHOD_CAPTURE_JPEG: 4,
+  MICROPIXEL_CAMERA_METHOD_CLOSE: 5,
+} as const;
+export type CameraMethodValue = (typeof CameraMethod)[keyof typeof CameraMethod];
 
 export const GraphicsMethod = {
   MICROPIXEL_GRAPHICS_METHOD_GET_INFO: 1,
@@ -645,6 +658,13 @@ export const ABI_STRUCT_SIZES = {
   micropixel_audio_playback_volume_request_t: 12,
   micropixel_audio_tone_t: 20,
   micropixel_axis_event_payload_t: 16,
+  micropixel_camera_capture_frame_request_t: 8,
+  micropixel_camera_capture_frame_response_t: 12,
+  micropixel_camera_capture_jpeg_request_t: 16,
+  micropixel_camera_capture_jpeg_response_t: 12,
+  micropixel_camera_info_t: 16,
+  micropixel_camera_open_request_t: 8,
+  micropixel_camera_open_response_t: 8,
   micropixel_device_event_payload_t: 16,
   micropixel_device_info_t: 72,
   micropixel_device_request_t: 8,

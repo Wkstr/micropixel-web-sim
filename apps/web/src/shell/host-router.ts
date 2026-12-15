@@ -28,6 +28,10 @@ import { BrowserAudioOutput } from "../audio/browser-audio.js";
 import { CanvasPresenter } from "./canvas-presenter.js";
 import { loadKvSnapshot, saveKvSnapshot } from "./storage-idb.js";
 import {
+  CAMERA_SAB_HEADER_BYTES,
+  CAMERA_SAB_MAX_HEIGHT,
+  CAMERA_SAB_MAX_WIDTH,
+  CAMERA_SAB_TOTAL_BYTES,
   SAB_TOTAL_BYTES,
   SabCommandRing,
   type PreDecodedAsset,
@@ -56,6 +60,9 @@ export class HostRouter {
   private sab: SharedArrayBuffer | null = null;
   private sabCtrl: Int32Array | null = null;
   private sabRing: SabCommandRing | null = null;
+  private cameraSab: SharedArrayBuffer | null = null;
+  private cameraSabCtrl: Int32Array | null = null;
+  private cameraSabPixels: Uint8Array | null = null;
   private mode: "sab" | "jspi" | "unsupported" = "unsupported";
   private coreWasmBytes: Uint8Array | null = null;
   private languageFontTtf: Uint8Array | null = null;
@@ -155,6 +162,34 @@ export class HostRouter {
     } else {
       this.worker.postMessage({ type: "cmd", cmd });
     }
+  }
+
+  pushCameraFrame(rgba: Uint8Array | null, width = 0, height = 0): void {
+    if (!this.worker) return;
+    if (this.mode === "sab" && this.cameraSabCtrl && this.cameraSabPixels) {
+      if (!rgba || width <= 0 || height <= 0) {
+        Atomics.store(this.cameraSabCtrl, 3, 0);
+        Atomics.add(this.cameraSabCtrl, 0, 1);
+        return;
+      }
+      if (width <= CAMERA_SAB_MAX_WIDTH && height <= CAMERA_SAB_MAX_HEIGHT) {
+        const bytes = width * height * 4;
+        if (bytes <= this.cameraSabPixels.byteLength && rgba.byteLength >= bytes) {
+          this.cameraSabPixels.set(rgba.subarray(0, bytes), 0);
+          Atomics.store(this.cameraSabCtrl, 1, width);
+          Atomics.store(this.cameraSabCtrl, 2, height);
+          Atomics.store(this.cameraSabCtrl, 3, 1);
+          Atomics.add(this.cameraSabCtrl, 0, 1);
+        }
+      }
+      return;
+    }
+    if (!rgba || width <= 0 || height <= 0) {
+      this.worker.postMessage({ type: "camera-frame", width: 0, height: 0, rgba: null });
+      return;
+    }
+    const copy = rgba.slice().buffer;
+    this.worker.postMessage({ type: "camera-frame", width, height, rgba: copy }, [copy]);
   }
 
   /** Touch tap/move/up with 75ms minimum hold floor for quick clicks. */
@@ -286,6 +321,9 @@ export class HostRouter {
     this.sab = null;
     this.sabCtrl = null;
     this.sabRing = null;
+    this.cameraSab = null;
+    this.cameraSabCtrl = null;
+    this.cameraSabPixels = null;
     this.audio.reset();
   }
 
@@ -318,6 +356,11 @@ export class HostRouter {
       this.sab = new SharedArrayBuffer(SAB_TOTAL_BYTES);
       this.sabCtrl = new Int32Array(this.sab, 0, 8);
       this.sabRing = new SabCommandRing(this.sab);
+      if (this.currentBoard.peripherals.camera) {
+        this.cameraSab = new SharedArrayBuffer(CAMERA_SAB_TOTAL_BYTES);
+        this.cameraSabCtrl = new Int32Array(this.cameraSab, 0, 4);
+        this.cameraSabPixels = new Uint8Array(this.cameraSab, CAMERA_SAB_HEADER_BYTES);
+      }
     }
 
     worker.onmessage = (ev: MessageEvent<WorkerToMainMessage>) => {
@@ -436,6 +479,7 @@ export class HostRouter {
       type: "launch",
       mode: this.mode,
       sab: this.sab ?? undefined,
+      cameraSab: this.cameraSab ?? undefined,
       board: this.currentBoard,
       coreWasmBytes: coreBytes.slice(),
       appId: pkg.appId,

@@ -7,6 +7,7 @@ import {
   ABI_STRUCT_SIZES,
   AudioEventId,
   AudioMethod,
+  CameraMethod,
   CoreEventId,
   DevicesEventId,
   DevicesMethod,
@@ -883,6 +884,16 @@ export class MicroPixelHost {
         minor = ABI_CONSTANTS.MICROPIXEL_POWER_INTERFACE_MINOR;
         flags = ServiceFlag.MICROPIXEL_SERVICE_FLAG_CALL | ServiceFlag.MICROPIXEL_SERVICE_FLAG_EVENTS;
         break;
+      case ServiceId.MICROPIXEL_SERVICE_CAMERA:
+        if (!this.peripherals.forService(ServiceId.MICROPIXEL_SERVICE_CAMERA).hasCamera()) {
+          return Status.MICROPIXEL_STATUS_UNSUPPORTED;
+        }
+        major = ABI_CONSTANTS.MICROPIXEL_CAMERA_INTERFACE_MAJOR;
+        minor = ABI_CONSTANTS.MICROPIXEL_CAMERA_INTERFACE_MINOR;
+        flags = ServiceFlag.MICROPIXEL_SERVICE_FLAG_CALL;
+        maxReq = ABI_STRUCT_SIZES.micropixel_camera_capture_jpeg_request_t;
+        maxResp = ABI_CONSTANTS.MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES;
+        break;
       default:
         return Status.MICROPIXEL_STATUS_NOT_FOUND;
     }
@@ -963,6 +974,8 @@ export class MicroPixelHost {
         return this.callHaptics(methodId, req, reply);
       case ServiceId.MICROPIXEL_SERVICE_POWER:
         return this.callPower(methodId, reply);
+      case ServiceId.MICROPIXEL_SERVICE_CAMERA:
+        return this.callCamera(methodId, req, respPtr, respCap, respSizeOutPtr, reply);
       default:
         return Status.MICROPIXEL_STATUS_UNSUPPORTED;
     }
@@ -2087,6 +2100,139 @@ export class MicroPixelHost {
     return reply(out);
   }
 
+  // ---- Service 24: CAMERA ----
+  private callCamera(
+    method: number,
+    req: Uint8Array,
+    respPtr: number,
+    respCap: number,
+    respSizeOutPtr: number,
+    reply: (b: Uint8Array) => number,
+  ): number {
+    const b = this.peripherals.forService(ServiceId.MICROPIXEL_SERVICE_CAMERA);
+    switch (method) {
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_GET_INFO: {
+        if (req.byteLength !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        const info = b.getCameraInfo();
+        if (!info) return Status.MICROPIXEL_STATUS_UNSUPPORTED;
+        const out = new Uint8Array(ABI_STRUCT_SIZES.micropixel_camera_info_t);
+        const dv = new DataView(out.buffer);
+        dv.setUint16(0, out.byteLength, true);
+        dv.setUint8(2, info.available ? 1 : 0);
+        dv.setUint8(3, 0);
+        dv.setUint16(4, info.sensorWidth, true);
+        dv.setUint16(6, info.sensorHeight, true);
+        dv.setUint16(8, info.defaultPreviewWidth, true);
+        dv.setUint16(10, info.defaultPreviewHeight, true);
+        dv.setUint32(12, 0, true);
+        return reply(out);
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_OPEN: {
+        if (req.byteLength !== ABI_STRUCT_SIZES.micropixel_camera_open_request_t) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const dv = new DataView(req.buffer, req.byteOffset, req.byteLength);
+        const size = dv.getUint16(0, true);
+        const reserved0 = dv.getUint16(2, true);
+        if (size !== req.byteLength || reserved0 !== 0) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const targetW = dv.getUint16(4, true);
+        const targetH = dv.getUint16(6, true);
+        const res = b.openCamera(targetW, targetH);
+        if (res.status !== Status.MICROPIXEL_STATUS_OK) return res.status;
+        const out = new Uint8Array(ABI_STRUCT_SIZES.micropixel_camera_open_response_t);
+        const odv = new DataView(out.buffer);
+        odv.setUint16(0, out.byteLength, true);
+        odv.setUint16(2, 0, true);
+        odv.setUint16(4, res.width!, true);
+        odv.setUint16(6, res.height!, true);
+        return reply(out);
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_CAPTURE_FRAME: {
+        if (req.byteLength !== ABI_STRUCT_SIZES.micropixel_camera_capture_frame_request_t) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const dv = new DataView(req.buffer, req.byteOffset, req.byteLength);
+        const size = dv.getUint16(0, true);
+        const reserved0 = dv.getUint16(2, true);
+        if (size !== req.byteLength || reserved0 !== 0) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const timeoutMs = dv.getUint32(4, true);
+        const res = b.captureCameraFrame(timeoutMs, this.clock.nowUs());
+        if (res.status !== Status.MICROPIXEL_STATUS_OK || !res.pixels) return res.status;
+        const headerBytes = ABI_STRUCT_SIZES.micropixel_camera_capture_frame_response_t;
+        const totalBytes = headerBytes + res.pixels.byteLength;
+        if (respCap < totalBytes) {
+          if (respSizeOutPtr !== 0) this.writeGuestU32(respSizeOutPtr, 0);
+          return Status.MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+        }
+        const header = new Uint8Array(headerBytes);
+        const hdv = new DataView(header.buffer);
+        hdv.setUint16(0, headerBytes, true);
+        hdv.setUint16(2, res.width!, true);
+        hdv.setUint16(4, res.height!, true);
+        hdv.setUint16(6, 0, true);
+        hdv.setUint32(8, res.pixels.byteLength, true);
+        const stHdr = this.writeGuestBytes(respPtr, header, respCap);
+        if (stHdr !== Status.MICROPIXEL_STATUS_OK) return stHdr;
+        const stPix = this.writeGuestBytes(respPtr + headerBytes, res.pixels, respCap - headerBytes);
+        if (stPix !== Status.MICROPIXEL_STATUS_OK) return stPix;
+        if (respSizeOutPtr !== 0 && !this.writeGuestU32(respSizeOutPtr, totalBytes)) {
+          return Status.MICROPIXEL_STATUS_INVALID_MEMORY;
+        }
+        return Status.MICROPIXEL_STATUS_OK;
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_CAPTURE_JPEG: {
+        if (req.byteLength !== ABI_STRUCT_SIZES.micropixel_camera_capture_jpeg_request_t) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const dv = new DataView(req.buffer, req.byteOffset, req.byteLength);
+        const size = dv.getUint16(0, true);
+        const targetW = dv.getUint16(2, true);
+        const targetH = dv.getUint16(4, true);
+        const quality = dv.getUint8(6);
+        const reserved0 = dv.getUint8(7);
+        const timeoutMs = dv.getUint32(8, true);
+        const reserved1 = dv.getUint32(12, true);
+        if (size !== req.byteLength || reserved0 !== 0 || reserved1 !== 0) {
+          return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const res = b.captureCameraJpeg(targetW, targetH, quality, timeoutMs, this.clock.nowUs());
+        if (res.status !== Status.MICROPIXEL_STATUS_OK || !res.jpeg) return res.status;
+        const headerBytes = ABI_STRUCT_SIZES.micropixel_camera_capture_jpeg_response_t;
+        const totalBytes = headerBytes + res.jpeg.byteLength;
+        if (respCap < totalBytes) {
+          if (respSizeOutPtr !== 0) this.writeGuestU32(respSizeOutPtr, 0);
+          return Status.MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+        }
+        const header = new Uint8Array(headerBytes);
+        const hdv = new DataView(header.buffer);
+        hdv.setUint16(0, headerBytes, true);
+        hdv.setUint16(2, res.width!, true);
+        hdv.setUint16(4, res.height!, true);
+        hdv.setUint16(6, 0, true);
+        hdv.setUint32(8, res.jpeg.byteLength, true);
+        const stHdr = this.writeGuestBytes(respPtr, header, respCap);
+        if (stHdr !== Status.MICROPIXEL_STATUS_OK) return stHdr;
+        const stJpg = this.writeGuestBytes(respPtr + headerBytes, res.jpeg, respCap - headerBytes);
+        if (stJpg !== Status.MICROPIXEL_STATUS_OK) return stJpg;
+        if (respSizeOutPtr !== 0 && !this.writeGuestU32(respSizeOutPtr, totalBytes)) {
+          return Status.MICROPIXEL_STATUS_INVALID_MEMORY;
+        }
+        return Status.MICROPIXEL_STATUS_OK;
+      }
+      case CameraMethod.MICROPIXEL_CAMERA_METHOD_CLOSE: {
+        if (req.byteLength !== 0) return Status.MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        b.closeCamera();
+        return reply(new Uint8Array(0));
+      }
+      default:
+        return Status.MICROPIXEL_STATUS_UNSUPPORTED;
+    }
+  }
+
   // ---- Launch & Run Guest App ----
   async runApp(pkg: LoadedAppPackage): Promise<{ exitCode: number; diagnostic: AppDiagnostic | null }> {
     this.appPackage = pkg;
@@ -2102,6 +2248,7 @@ export class MicroPixelHost {
     this.watchdogPeakMs = 0;
     this.clock.reset();
     this.lastCheckpointUs = this.clock.nowUs();
+    this.peripherals.forService(ServiceId.MICROPIXEL_SERVICE_CAMERA).closeCamera();
     if (this.board.display) {
       this.core.reset();
     }
@@ -2187,6 +2334,8 @@ export class MicroPixelHost {
       this.setLifecycle("failed");
       this.logs.hostError(`Guest trapped (${diag.code}): ${message}`, Number(this.clock.nowUs()));
       return { exitCode: -1, diagnostic: diag };
+    } finally {
+      this.peripherals.forService(ServiceId.MICROPIXEL_SERVICE_CAMERA).closeCamera();
     }
   }
 }

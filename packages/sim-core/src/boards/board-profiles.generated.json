@@ -55,6 +55,15 @@
         "haptics": false,
         "power": true,
         "battery": true,
+        "batteryFuelGauge": "BQ27220",
+        "rtc": "PCF8563",
+        "camera": {
+          "sensor": "SC2356",
+          "width": 1280,
+          "height": 720,
+          "defaultPreviewWidth": 480,
+          "defaultPreviewHeight": 480
+        },
         "gpioPins": [],
         "wifi": true,
         "cellular": false
@@ -183,6 +192,7 @@
         "haptics": false,
         "power": true,
         "battery": true,
+        "rtc": "RX8130",
         "gpioPins": [
           1,
           2,

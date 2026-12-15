@@ -4,6 +4,8 @@
 // without refactoring the Worker ABI router.
 
 import {
+  ABI_CONSTANTS,
+  ABI_STRUCT_SIZES,
   DeviceCapability,
   DeviceKind,
   GpioCapability,
@@ -17,7 +19,12 @@ import {
   ServiceId,
   Status,
 } from "../abi/generated.js";
-import type { BoardProfile } from "../boards/index.js";
+import type { BoardCameraProfile, BoardProfile } from "../boards/index.js";
+import {
+  encodeRgb565LeToJpeg,
+  renderSyntheticCameraRgb565Le,
+  type ExternalCameraFrame,
+} from "./camera-synth.js";
 
 export interface LogicalDeviceDescriptor {
   deviceId: number;
@@ -56,6 +63,29 @@ export interface PowerStateSnapshot {
   source: number;
   flags: number;
   batteryPercent: number;
+}
+
+export interface CameraInfoSnapshot {
+  available: boolean;
+  sensor: string;
+  sensorWidth: number;
+  sensorHeight: number;
+  defaultPreviewWidth: number;
+  defaultPreviewHeight: number;
+}
+
+export interface CameraFrameResult {
+  status: number;
+  width?: number;
+  height?: number;
+  pixels?: Uint8Array;
+}
+
+export interface CameraJpegResult {
+  status: number;
+  width?: number;
+  height?: number;
+  jpeg?: Uint8Array;
 }
 
 export interface HapticsStateSnapshot {
@@ -114,6 +144,20 @@ export interface PeripheralBackend {
   hasPower(): boolean;
   getPowerInfo(): PowerStateSnapshot | null;
 
+  // Camera (Service 24)
+  hasCamera(): boolean;
+  getCameraInfo(): CameraInfoSnapshot | null;
+  openCamera(targetWidth: number, targetHeight: number): { status: number; width?: number; height?: number };
+  captureCameraFrame(timeoutMs: number, nowUs: bigint): CameraFrameResult;
+  captureCameraJpeg(
+    targetWidth: number,
+    targetHeight: number,
+    quality: number,
+    timeoutMs: number,
+    nowUs: bigint,
+  ): CameraJpegResult;
+  closeCamera(): number;
+
   /** Called on clock ticks to complete timed haptics or periodic sensor sampling. */
   tick(nowUs: bigint): void;
 }
@@ -159,6 +203,13 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
   private hapticsHandle = 0;
   private hapticsEndUs = 0n;
   private powerState: PowerStateSnapshot | null = null;
+  private cameraProfile: BoardCameraProfile | null = null;
+  private cameraOpened = false;
+  private cameraPreviewWidth = 0;
+  private cameraPreviewHeight = 0;
+  private cameraFrameIndex = 0;
+  private cameraPreviewBuffer: Uint8Array | null = null;
+  private externalCameraFrame: ExternalCameraFrame | null = null;
   private generation = 1;
   private nextDeviceId = 1;
   private nextHandle = 1;
@@ -310,6 +361,25 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
         batteryPercent: 85,
       };
     }
+    if (board.peripherals.camera) {
+      this.cameraProfile = { ...board.peripherals.camera };
+      this.addDevice(
+        DeviceKind.MICROPIXEL_DEVICE_KIND_CAMERA,
+        BigInt(DeviceCapability.MICROPIXEL_DEVICE_CAP_READ),
+        board.peripherals.camera.sensor || "camera0",
+      );
+    }
+    if (board.storage.removableSd) {
+      this.addDevice(
+        DeviceKind.MICROPIXEL_DEVICE_KIND_STORAGE,
+        BigInt(
+          DeviceCapability.MICROPIXEL_DEVICE_CAP_READ |
+            DeviceCapability.MICROPIXEL_DEVICE_CAP_WRITE |
+            DeviceCapability.MICROPIXEL_DEVICE_CAP_HOTPLUGGABLE,
+        ),
+        "sd0",
+      );
+    }
   }
 
   // ---- Interactive UI mutators for VirtualBackend ----
@@ -387,6 +457,14 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
       this.callbacks?.onDeviceEvent(false, id, DeviceKind.MICROPIXEL_DEVICE_KIND_GAMEPAD, this.generation);
     }
     return this.gamepadDeviceId;
+  }
+
+  setExternalCameraFrame(frame: ExternalCameraFrame | null): void {
+    this.externalCameraFrame = frame;
+  }
+
+  getExternalCameraActive(): boolean {
+    return this.externalCameraFrame !== null;
   }
 
   getGpioSnapshot(): GpioLineState[] {
@@ -567,6 +645,90 @@ export class VirtualPeripheralBackend implements PeripheralBackend {
 
   getPowerInfo(): PowerStateSnapshot | null {
     return this.powerState ? { ...this.powerState } : null;
+  }
+
+  hasCamera(): boolean {
+    return this.cameraProfile !== null;
+  }
+
+  getCameraInfo(): CameraInfoSnapshot | null {
+    if (!this.cameraProfile) return null;
+    return {
+      available: true,
+      sensor: this.cameraProfile.sensor,
+      sensorWidth: this.cameraProfile.width,
+      sensorHeight: this.cameraProfile.height,
+      defaultPreviewWidth: this.cameraProfile.defaultPreviewWidth,
+      defaultPreviewHeight: this.cameraProfile.defaultPreviewHeight,
+    };
+  }
+
+  openCamera(targetWidth: number, targetHeight: number): { status: number; width?: number; height?: number } {
+    if (!this.cameraProfile) return { status: Status.MICROPIXEL_STATUS_UNSUPPORTED };
+    const width = targetWidth > 0 ? targetWidth : this.cameraProfile.defaultPreviewWidth;
+    const height = targetHeight > 0 ? targetHeight : this.cameraProfile.defaultPreviewHeight;
+    const headerBytes = ABI_STRUCT_SIZES.micropixel_camera_capture_frame_response_t;
+    const needed = headerBytes + width * height * 2;
+    if (width <= 0 || height <= 0 || needed > ABI_CONSTANTS.MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES) {
+      return { status: Status.MICROPIXEL_STATUS_INVALID_ARGUMENT };
+    }
+    this.cameraOpened = true;
+    this.cameraPreviewWidth = width;
+    this.cameraPreviewHeight = height;
+    this.cameraPreviewBuffer = new Uint8Array(width * height * 2);
+    return { status: Status.MICROPIXEL_STATUS_OK, width, height };
+  }
+
+  captureCameraFrame(_timeoutMs: number, nowUs: bigint): CameraFrameResult {
+    if (!this.cameraProfile) return { status: Status.MICROPIXEL_STATUS_UNSUPPORTED };
+    if (!this.cameraOpened) return { status: Status.MICROPIXEL_STATUS_STALE_STATE };
+    const w = this.cameraPreviewWidth;
+    const h = this.cameraPreviewHeight;
+    this.cameraFrameIndex++;
+    const pixels = renderSyntheticCameraRgb565Le(
+      w,
+      h,
+      {
+        frameIndex: this.cameraFrameIndex,
+        nowUs,
+        externalFrame: this.externalCameraFrame,
+      },
+      this.cameraPreviewBuffer ?? undefined,
+    );
+    this.cameraPreviewBuffer = pixels;
+    return { status: Status.MICROPIXEL_STATUS_OK, width: w, height: h, pixels };
+  }
+
+  captureCameraJpeg(
+    targetWidth: number,
+    targetHeight: number,
+    quality: number,
+    _timeoutMs: number,
+    nowUs: bigint,
+  ): CameraJpegResult {
+    if (!this.cameraProfile) return { status: Status.MICROPIXEL_STATUS_UNSUPPORTED };
+    const width = Math.min(this.cameraProfile.width, targetWidth > 0 ? targetWidth : 640);
+    const height = Math.min(this.cameraProfile.height, targetHeight > 0 ? targetHeight : 480);
+    const q = quality > 0 ? quality : 82;
+    if (width <= 0 || height <= 0) {
+      return { status: Status.MICROPIXEL_STATUS_INVALID_ARGUMENT };
+    }
+    this.cameraFrameIndex++;
+    const rgb565 = renderSyntheticCameraRgb565Le(width, height, {
+      frameIndex: this.cameraFrameIndex,
+      nowUs,
+      externalFrame: this.externalCameraFrame,
+    });
+    const jpeg = encodeRgb565LeToJpeg(rgb565, width, height, q);
+    return { status: Status.MICROPIXEL_STATUS_OK, width, height, jpeg };
+  }
+
+  closeCamera(): number {
+    this.cameraOpened = false;
+    this.cameraPreviewWidth = 0;
+    this.cameraPreviewHeight = 0;
+    this.cameraPreviewBuffer = null;
+    return Status.MICROPIXEL_STATUS_OK;
   }
 
   tick(nowUs: bigint): void {

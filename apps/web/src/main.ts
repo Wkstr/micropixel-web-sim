@@ -151,6 +151,13 @@ let volumePercent = DEFAULT_SYSTEM_SETTINGS.volumePercent;
 let mutedState = DEFAULT_SYSTEM_SETTINGS.muted;
 let batteryPercent = 85;
 let batteryCharging = true;
+let cameraSourceMode: "synthetic" | "webcam" = "synthetic";
+let webcamStream: MediaStream | null = null;
+let webcamVideoEl: HTMLVideoElement | null = null;
+let webcamCanvasEl: HTMLCanvasElement | null = null;
+let webcamTimer = 0;
+let rtcDisplayTimer = 0;
+let cameraStatusText = "Synthetic Studio";
 let wifiEnabled = DEFAULT_SYSTEM_SETTINGS.wifiEnabled;
 let autoSleepEnabled = DEFAULT_SYSTEM_SETTINGS.autoSleepEnabled;
 let autoSleepMinutes = DEFAULT_SYSTEM_SETTINGS.autoSleepMinutes;
@@ -2493,8 +2500,75 @@ function stopImuMotion(): void {
   }
 }
 
+function stopWebcamCapture(clearWorker = true): void {
+  if (webcamTimer) {
+    window.clearInterval(webcamTimer);
+    webcamTimer = 0;
+  }
+  if (webcamStream) {
+    for (const track of webcamStream.getTracks()) track.stop();
+    webcamStream = null;
+  }
+  if (webcamVideoEl) {
+    webcamVideoEl.srcObject = null;
+    webcamVideoEl = null;
+  }
+  if (clearWorker) {
+    router.pushCameraFrame(null, 0, 0);
+  }
+}
+
+async function startWebcamCapture(onStatus: (msg: string) => void): Promise<boolean> {
+  stopWebcamCapture(false);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    onStatus("Webcam unavailable");
+    return false;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15 } },
+      audio: false,
+    });
+    const video = document.createElement("video");
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+    await video.play();
+    const canvas = webcamCanvasEl ?? document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 240;
+    webcamCanvasEl = canvas;
+    webcamStream = stream;
+    webcamVideoEl = video;
+    const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+    webcamTimer = window.setInterval(() => {
+      if (!ctx2d || !webcamVideoEl || webcamVideoEl.readyState < 2) return;
+      ctx2d.drawImage(webcamVideoEl, 0, 0, canvas.width, canvas.height);
+      const img = ctx2d.getImageData(0, 0, canvas.width, canvas.height);
+      router.pushCameraFrame(new Uint8Array(img.data.buffer), canvas.width, canvas.height);
+    }, 66);
+    onStatus("Webcam Live (320×240)");
+    return true;
+  } catch (err) {
+    stopWebcamCapture(true);
+    onStatus(`Fallback Synthetic (${err instanceof Error ? err.name : "denied"})`);
+    return false;
+  }
+}
+
+function formatFuelGaugeSummary(percent: number, charging: boolean): string {
+  const mv = 3520 + Math.round(percent * 6.8);
+  const ma = charging ? (percent >= 100 ? 0 : Math.round(980 * (1 - percent / 130))) : -260;
+  const sign = ma > 0 ? "+" : "";
+  return `${(mv / 1000).toFixed(2)}V · ${sign}${ma}mA`;
+}
+
 function renderPeripheralsPanel(): void {
   stopImuMotion();
+  if (rtcDisplayTimer) {
+    window.clearInterval(rtcDisplayTimer);
+    rtcDisplayTimer = 0;
+  }
   emitCurrentImuState = null;
   const p = currentBoard.peripherals;
   const imuBadge =
@@ -2650,10 +2724,38 @@ function renderPeripheralsPanel(): void {
     }
 
     ${
+      p.camera
+        ? `<div class="card">
+      <h4>Camera <span>${escapeHtml(p.camera.sensor)} · ${p.camera.width}×${p.camera.height}</span></h4>
+      <div class="row">
+        <span>Source</span>
+        <div class="imu-seg" role="group" aria-label="Camera source">
+          <button id="cam-src-synth" class="${cameraSourceMode === "synthetic" ? "active" : ""}" type="button">Synthetic</button>
+          <button id="cam-src-webcam" class="${cameraSourceMode === "webcam" ? "active" : ""}" type="button">Webcam</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:0;">
+        <span style="font-size:10.5px;">MIPI-CSI RGB565 / HW JPEG</span>
+        <span id="cam-status-badge" class="badge ${cameraSourceMode === "webcam" ? "ok" : ""}">${escapeHtml(cameraStatusText)}</span>
+      </div>
+    </div>`
+        : ""
+    }
+
+    ${
       p.power
         ? `<div class="card">
       <h4>${escapeHtml(t("powerConnectivity"))} <span id="pwr-state-pill" class="badge ${screenOn ? "ok" : ""}">${escapeHtml(screenOn ? t("stateAwake") : t("stateSleeping"))}</span></h4>
-      <div class="row"><span>${escapeHtml(t("battery"))}</span><input id="pwr-pct" type="range" min="0" max="100" value="${batteryPercent}" /><span id="pwr-val">${batteryPercent}%</span></div>
+      <div class="row"><span>${escapeHtml(t("battery"))}${p.batteryFuelGauge ? ` (${escapeHtml(p.batteryFuelGauge)})` : ""}</span><input id="pwr-pct" type="range" min="0" max="100" value="${batteryPercent}" /><span id="pwr-val">${batteryPercent}%</span></div>
+      ${
+        p.batteryFuelGauge || p.rtc || currentBoard.storage.removableSd
+          ? `<div class="row" style="font-size:10.5px;flex-wrap:wrap;gap:6px;">
+        ${p.batteryFuelGauge ? `<span id="pwr-fg-val" class="badge">${escapeHtml(formatFuelGaugeSummary(batteryPercent, batteryCharging))}</span>` : ""}
+        ${p.rtc ? `<span id="rtc-clock-val" class="badge">${escapeHtml(p.rtc)} ${new Date().toISOString().slice(11, 19)} UTC</span>` : ""}
+        ${currentBoard.storage.removableSd ? `<span class="badge ok">microSD · SDMMC</span>` : ""}
+      </div>`
+          : ""
+      }
       <div class="row">
         <label><input id="pwr-usb" type="checkbox" ${batteryCharging ? "checked" : ""} /> ${escapeHtml(t("usbCharging"))}</label>
         ${currentBoard.id === "reterminal-d1001" ? `<label><input id="pwr-wifi" type="checkbox" ${wifiEnabled ? "checked" : ""} /> ${escapeHtml(t("wifi"))}</label>` : ""}
@@ -3201,11 +3303,56 @@ function renderPeripheralsPanel(): void {
       batteryPercent = Number(pwrPct.value);
       batteryCharging = pwrUsb.checked;
       (sidePanel.querySelector("#pwr-val") as HTMLElement).textContent = `${batteryPercent}%`;
+      const fgEl = sidePanel.querySelector("#pwr-fg-val") as HTMLElement | null;
+      if (fgEl) fgEl.textContent = formatFuelGaugeSummary(batteryPercent, batteryCharging);
       router.sendCmd({ type: "power", batteryPercent, usbConnected: batteryCharging });
       sysui.setStatusState({ batteryPercent, charging: batteryCharging });
     };
     pwrPct.oninput = emitPower;
     pwrUsb.onchange = emitPower;
+  }
+
+  const rtcClockEl = sidePanel.querySelector("#rtc-clock-val") as HTMLElement | null;
+  if (rtcClockEl && p.rtc) {
+    const rtcName = p.rtc;
+    rtcDisplayTimer = window.setInterval(() => {
+      if (!document.body.contains(rtcClockEl)) {
+        window.clearInterval(rtcDisplayTimer);
+        rtcDisplayTimer = 0;
+        return;
+      }
+      rtcClockEl.textContent = `${rtcName} ${new Date().toISOString().slice(11, 19)} UTC`;
+    }, 1000);
+  }
+
+  const btnCamSynth = sidePanel.querySelector("#cam-src-synth") as HTMLButtonElement | null;
+  const btnCamWebcam = sidePanel.querySelector("#cam-src-webcam") as HTMLButtonElement | null;
+  const camBadge = sidePanel.querySelector("#cam-status-badge") as HTMLElement | null;
+  if (btnCamSynth && btnCamWebcam && camBadge) {
+    const syncCamUi = () => {
+      btnCamSynth.classList.toggle("active", cameraSourceMode === "synthetic");
+      btnCamWebcam.classList.toggle("active", cameraSourceMode === "webcam");
+      camBadge.textContent = cameraStatusText;
+      camBadge.classList.toggle("ok", cameraSourceMode === "webcam");
+    };
+    btnCamSynth.onclick = () => {
+      cameraSourceMode = "synthetic";
+      cameraStatusText = "Synthetic Studio";
+      stopWebcamCapture(true);
+      syncCamUi();
+    };
+    btnCamWebcam.onclick = () => {
+      cameraSourceMode = "webcam";
+      cameraStatusText = "Requesting webcam…";
+      syncCamUi();
+      void startWebcamCapture((msg) => {
+        cameraStatusText = msg;
+        if (!webcamStream) {
+          cameraSourceMode = "synthetic";
+        }
+        syncCamUi();
+      });
+    };
   }
 
   const pwrWifi = sidePanel.querySelector("#pwr-wifi") as HTMLInputElement | null;

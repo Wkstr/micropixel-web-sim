@@ -18,6 +18,7 @@ import {
   type LoadedAppPackage,
 } from "@micropixel/sim-core";
 import {
+  CAMERA_SAB_HEADER_BYTES,
   SabCommandRing,
   type MainToWorkerMessage,
   type PreDecodedAsset,
@@ -30,6 +31,9 @@ const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
 let host: MicroPixelHost | null = null;
 let sabRing: SabCommandRing | null = null;
+let cameraSabCtrl: Int32Array | null = null;
+let cameraSabPixels: Uint8Array | null = null;
+let lastCameraSeq = 0;
 let jspiChannel: JspiWaitChannel | null = null;
 const jspiQueue: WorkerControlCmd[] = [];
 
@@ -188,6 +192,28 @@ function pollExternalCommands(): void {
     const cmds = sabRing.drain();
     for (const c of cmds) applyCommand(c);
   }
+  if (cameraSabCtrl && cameraSabPixels && host) {
+    const seq = Atomics.load(cameraSabCtrl, 0);
+    if (seq !== lastCameraSeq) {
+      lastCameraSeq = seq;
+      const active = Atomics.load(cameraSabCtrl, 3);
+      if (active === 0) {
+        host.virtualPeripherals.setExternalCameraFrame(null);
+      } else {
+        const w = Atomics.load(cameraSabCtrl, 1);
+        const h = Atomics.load(cameraSabCtrl, 2);
+        const bytes = w * h * 4;
+        if (w > 0 && h > 0 && bytes <= cameraSabPixels.byteLength) {
+          host.virtualPeripherals.setExternalCameraFrame({
+            rgba: cameraSabPixels.slice(0, bytes),
+            width: w,
+            height: h,
+            timestampMs: performance.now(),
+          });
+        }
+      }
+    }
+  }
   while (jspiQueue.length > 0) {
     applyCommand(jspiQueue.shift()!);
   }
@@ -236,9 +262,16 @@ async function launch(msg: WorkerLaunchMessage): Promise<void> {
   }
 
   let waitChannel;
+  cameraSabCtrl = null;
+  cameraSabPixels = null;
+  lastCameraSeq = 0;
   if (msg.mode === "sab" && msg.sab) {
     sabRing = new SabCommandRing(msg.sab);
     waitChannel = new SabWaitChannel(msg.sab, pollExternalCommands);
+    if (msg.cameraSab) {
+      cameraSabCtrl = new Int32Array(msg.cameraSab, 0, 4);
+      cameraSabPixels = new Uint8Array(msg.cameraSab, CAMERA_SAB_HEADER_BYTES);
+    }
   } else {
     jspiChannel = new JspiWaitChannel(pollExternalCommands, (state) => {
       post({ type: "worker-state", state });
@@ -354,5 +387,16 @@ ctx.onmessage = (ev: MessageEvent<MainToWorkerMessage>) => {
   } else if (data.type === "cmd") {
     jspiQueue.push(data.cmd);
     jspiChannel?.notify();
+  } else if (data.type === "camera-frame" && host) {
+    if (!data.rgba || data.width <= 0 || data.height <= 0) {
+      host.virtualPeripherals.setExternalCameraFrame(null);
+    } else {
+      host.virtualPeripherals.setExternalCameraFrame({
+        rgba: new Uint8Array(data.rgba),
+        width: data.width,
+        height: data.height,
+        timestampMs: performance.now(),
+      });
+    }
   }
 };

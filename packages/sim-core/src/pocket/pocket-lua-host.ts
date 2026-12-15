@@ -98,11 +98,11 @@ const D1001_SUPPORTED_CAPS = new Set([
   "input.buttons@1",
   "device.capabilities@1",
   "network.http@1",
+  "camera.capture@1",
 ]);
 
 const POCKET_SUPPORTED_CAPS = new Set([
   ...D1001_SUPPORTED_CAPS,
-  "camera.capture@1",
   "sensors.magnetic@1",
   "led.rgb@1",
   "motor.haptic@1",

@@ -35,12 +35,23 @@ export interface BoardAudioProfile {
   codec: string | null;
 }
 
+export interface BoardCameraProfile {
+  sensor: string;
+  width: number;
+  height: number;
+  defaultPreviewWidth: number;
+  defaultPreviewHeight: number;
+}
+
 export interface BoardPeripheralsProfile {
   imu: false | "accel_only" | "6dof" | "optional_grove";
   magnetometer: boolean;
   haptics: boolean;
   power: boolean;
   battery: boolean;
+  batteryFuelGauge?: string | null;
+  rtc?: string | null;
+  camera?: BoardCameraProfile | false | null;
   gpioPins: number[];
   wifi: boolean;
   cellular: boolean;
@@ -97,6 +108,13 @@ const XIAO_POCKET_PROFILE: BoardProfile = {
     haptics: true,
     power: true,
     battery: true,
+    camera: {
+      sensor: "OV5640",
+      width: 1280,
+      height: 720,
+      defaultPreviewWidth: 480,
+      defaultPreviewHeight: 480,
+    },
     gpioPins: [],
     wifi: true,
     cellular: false,
